@@ -1,0 +1,48 @@
+mod commands;
+mod ipc;
+mod sidecar;
+mod state;
+
+use std::sync::Arc;
+
+use tauri::{Manager, RunEvent};
+
+use crate::state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app_state = AppState::new();
+    let sidecar_for_exit = Arc::clone(&app_state.sidecar);
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            commands::engine_get_status,
+            commands::engine_ping,
+            commands::engine_get_overview,
+            commands::engine_get_storage_usage,
+            commands::engine_get_model_status,
+            commands::engine_restart,
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let sidecar = Arc::clone(&app.state::<AppState>().sidecar);
+            // Spawn sidecar asynchronously so the window opens immediately.
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = sidecar.start(&handle).await {
+                    eprintln!("[lkde-host] sidecar startup error: {err}");
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Tauri application");
+
+    app.run(move |_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            tauri::async_runtime::block_on(sidecar_for_exit.shutdown());
+        }
+    });
+}

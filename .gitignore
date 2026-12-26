@@ -1,0 +1,22 @@
+# Node / Frontend
+node_modules/
+dist/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Python
+engine/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Runtime / Local data
+.env
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
