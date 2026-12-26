@@ -114,9 +114,12 @@ def download_hf_repo(
                 self._is_bytes = self.unit in ("B", "iB")
                 if cancel_event.is_set():
                     raise DownloadCancelledError()
-                if self._is_bytes and self.desc:
+                if self._is_bytes:
                     with progress_lock:
-                        state_box["current_file"] = self.desc
+                        if self.desc:
+                            state_box["current_file"] = self.desc
+                        if self.n > 0:
+                            state_box["downloaded_bytes"] += self.n
                         if state_box["total_bytes"] == 0 and self.total > 0:
                             state_box["total_bytes"] = self.total
                         _maybe_emit(force=True)
@@ -139,10 +142,13 @@ def download_hf_repo(
             def update(self, n: int = 1) -> None:
                 if cancel_event.is_set():
                     raise DownloadCancelledError()
-                self.n += int(n)
-                if self._is_bytes and n > 0:
+                delta = int(n)
+                self.n += delta
+                if self._is_bytes and delta != 0:
                     with progress_lock:
-                        state_box["downloaded_bytes"] += int(n)
+                        state_box["downloaded_bytes"] = max(
+                            0, int(state_box["downloaded_bytes"]) + delta
+                        )
                         _maybe_emit()
 
             def close(self) -> None:

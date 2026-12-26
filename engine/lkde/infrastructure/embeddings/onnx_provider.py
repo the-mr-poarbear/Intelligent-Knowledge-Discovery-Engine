@@ -165,6 +165,7 @@ class OnnxEmbeddingProvider:
                 )
             try:
                 import onnxruntime as ort
+                import tokenizers as tok_mod
                 from tokenizers import Tokenizer
             except ImportError as exc:
                 raise EngineError(
@@ -176,9 +177,24 @@ class OnnxEmbeddingProvider:
                 "Loading local ONNX embedding model",
                 extra={"preset": self._preset.preset_id, "file": str(onnx_file)},
             )
-            tokenizer = Tokenizer.from_file(str(tok_file))
-            tokenizer.enable_truncation(max_length=self._preset.max_length)
-            tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+            pad_id, pad_token = _resolve_pad_token(self.local_dir)
+            raw_tokenizer = Tokenizer.from_file(str(tok_file))
+            if hasattr(raw_tokenizer, "enable_truncation"):
+                # tokenizers 0.x API
+                raw_tokenizer.enable_truncation(max_length=self._preset.max_length)
+                raw_tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
+                tokenizer = raw_tokenizer
+            else:
+                # tokenizers 1.x API
+                raw_tokenizer.truncation = tok_mod.Truncation(max_length=self._preset.max_length)
+                raw_tokenizer.padding = tok_mod.Padding(pad_id=pad_id, pad_token=pad_token)
+                tokenizer = raw_tokenizer.compile()
+
+            # Refine pad_id from actual tokenizer vocab when config didn't specify it.
+            resolved_id = tokenizer.token_to_id(pad_token) if hasattr(tokenizer, "token_to_id") else None
+            if isinstance(resolved_id, int) and resolved_id != pad_id and not hasattr(raw_tokenizer, "enable_truncation"):
+                raw_tokenizer.padding = tok_mod.Padding(pad_id=resolved_id, pad_token=pad_token)
+                tokenizer = raw_tokenizer.compile()
 
             session = ort.InferenceSession(
                 str(onnx_file),
@@ -251,3 +267,36 @@ class OnnxEmbeddingProvider:
             self._tokenizer = None
             self._input_names = set()
             logger.info("Unloaded ONNX embedding model", extra={"preset": self._preset.preset_id})
+
+
+def _resolve_pad_token(model_dir: Path) -> tuple[int, str]:
+    """Read exact pad_token and pad_id from local model config (e.g. BGE-M3 uses <pad>=1)."""
+    import json
+
+    pad_token = "[PAD]"
+    pad_id = 0
+    for filename in ("tokenizer_config.json", "special_tokens_map.json"):
+        cfg_path = model_dir / filename
+        if not cfg_path.is_file():
+            continue
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        raw_pad = data.get("pad_token")
+        if isinstance(raw_pad, str) and raw_pad:
+            pad_token = raw_pad
+        elif isinstance(raw_pad, dict) and isinstance(raw_pad.get("content"), str):
+            pad_token = raw_pad["content"]
+
+        decoder = data.get("added_tokens_decoder")
+        if isinstance(decoder, dict):
+            for tid, meta in decoder.items():
+                if isinstance(meta, dict) and meta.get("content") == pad_token:
+                    try:
+                        pad_id = int(tid)
+                        return pad_id, pad_token
+                    except ValueError:
+                        pass
+    return pad_id, pad_token
+

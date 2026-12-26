@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Database, Download, FlaskConical, FolderOpen, RotateCcw, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -26,8 +26,17 @@ export function SettingsView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const isDownloading = modelProgress?.state === "downloading";
+
+  useEffect(() => {
+    const state = modelProgress?.state;
+    if (state === "cancelled" || state === "completed" || state === "ready" || state === "error") {
+      setCancelling(false);
+      setNotice(null);
+    }
+  }, [modelProgress?.state]);
   const modelCached = Boolean(overview?.model.is_cached);
   const presets = overview?.model_presets ?? [];
   const activePresetId = overview?.model.preset_id ?? "bge-m3-onnx-int8";
@@ -88,8 +97,9 @@ export function SettingsView({
     try {
       setError(null);
       setNotice(null);
+      setCancelling(false);
       await ipc.downloadModel();
-      setNotice("Downloading BGE-M3 into local model cache...");
+      setNotice(`Downloading ${activeLabel} into local model cache...`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -99,9 +109,11 @@ export function SettingsView({
     if (!isTauri) return;
     try {
       setError(null);
+      setCancelling(true);
       await ipc.cancelModelDownload();
-      setNotice("Cancelling BGE-M3 download...");
+      setNotice(`Cancelling ${activeLabel} download...`);
     } catch (err) {
+      setCancelling(false);
       setError(err instanceof Error ? err.message : String(err));
     }
   };
@@ -239,10 +251,11 @@ export function SettingsView({
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={cancelling}
                   onClick={() => void handleCancelDownload()}
                 >
                   <Square className="h-3.5 w-3.5" />
-                  Cancel download
+                  {cancelling ? "Cancelling…" : "Cancel download"}
                 </Button>
               ) : (
                 <Button

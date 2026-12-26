@@ -440,10 +440,9 @@ class EngineService:
                     on_progress=lambda payload: self._notifier("model.load_progress", payload)
                 )
             except EngineError as exc:
-                state = "cancelled" if exc.code == ErrorCode.CANCELLED else "error"
-                self._notifier(
-                    "model.load_progress",
-                    {"state": state, "model_id": embedder.model_id, "message": exc.message},
+                logger.info(
+                    "Model download ended without completing",
+                    extra={"code": exc.code, "reason": exc.message},
                 )
 
         self._download_thread = threading.Thread(
