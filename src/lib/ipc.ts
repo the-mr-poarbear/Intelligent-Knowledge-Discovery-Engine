@@ -7,6 +7,7 @@ import type {
   FolderOptions,
   HostEngineStatus,
   IndexingProgress,
+  ModelPreset,
   ModelStatus,
   OverviewSnapshot,
   PingResult,
@@ -73,6 +74,10 @@ export const ipc = {
     invoke<{ items: ActivityEvent[] }>("documents_list_activity", { limit, offset }),
 
   // Phase 3: Model Management & Vector Storage
+  listModelPresets: () =>
+    invoke<{ active_preset_id: string; presets: ModelPreset[] }>("settings_list_model_presets"),
+  setModelPreset: (presetId: string) =>
+    invoke<{ model: ModelStatus }>("settings_set_model_preset", { presetId }),
   setModelDir: (localDir: string | null) =>
     invoke<{ model: ModelStatus }>("settings_set_model_dir", { localDir }),
   downloadModel: () =>

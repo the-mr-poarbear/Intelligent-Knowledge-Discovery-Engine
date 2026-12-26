@@ -38,6 +38,8 @@ pub fn run() {
             commands::indexing_retry_failed,
             commands::documents_list_activity,
             commands::documents_get_preview,
+            commands::settings_list_model_presets,
+            commands::settings_set_model_preset,
             commands::settings_set_model_dir,
             commands::settings_download_model,
             commands::settings_cancel_model_download,

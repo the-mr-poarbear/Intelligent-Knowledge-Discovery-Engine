@@ -18,6 +18,19 @@ export interface StorageUsage {
   collection?: string;
 }
 
+export interface ModelPreset {
+  preset_id: string;
+  label: string;
+  repo_id: string;
+  backend: "onnx" | "sentence-transformers" | string;
+  dimension: number;
+  pooling: string;
+  approx_size_mb: number;
+  languages: string;
+  notes: string;
+  profile_id: string;
+}
+
 export interface ModelStatus {
   model_id: string;
   library: string;
@@ -27,8 +40,14 @@ export interface ModelStatus {
   device: string;
   offline_only: boolean;
   size_bytes: number;
+  preset_id?: string;
+  label?: string;
+  backend?: string;
   profile_id?: string;
   dimension?: number;
+  approx_size_mb?: number;
+  languages?: string;
+  notes?: string;
 }
 
 export interface ModelLoadProgress {
@@ -128,6 +147,7 @@ export interface OverviewSnapshot {
   stats: OverviewStats;
   storage: StorageUsage;
   model: ModelStatus;
+  model_presets?: ModelPreset[];
   indexing: IndexingProgress;
   supported_extensions: string[];
   recent_activity: ActivityEvent[];

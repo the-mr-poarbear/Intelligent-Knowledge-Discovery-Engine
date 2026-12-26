@@ -29,6 +29,25 @@ export function SettingsView({
 
   const isDownloading = modelProgress?.state === "downloading";
   const modelCached = Boolean(overview?.model.is_cached);
+  const presets = overview?.model_presets ?? [];
+  const activePresetId = overview?.model.preset_id ?? "bge-m3-onnx-int8";
+  const activeLabel = overview?.model.label ?? overview?.model.model_id ?? "BGE-M3";
+
+  const handleSelectPreset = async (presetId: string) => {
+    if (!isTauri || presetId === activePresetId) return;
+    try {
+      setError(null);
+      setNotice(null);
+      setBusy(true);
+      await ipc.setModelPreset(presetId);
+      setNotice("Switched embedding model preset. Rebuild vectors if needed.");
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleChooseLocalModel = async () => {
     if (!isTauri) return;
@@ -140,9 +159,31 @@ export function SettingsView({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            {presets.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-foreground">Model Preset</label>
+                <select
+                  value={activePresetId}
+                  disabled={!isTauri || busy || isDownloading}
+                  onChange={(e) => void handleSelectPreset(e.target.value)}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-2 text-xs text-foreground disabled:opacity-60"
+                >
+                  {presets.map((preset) => (
+                    <option key={preset.preset_id} value={preset.preset_id}>
+                      {preset.label} · ~{preset.approx_size_mb} MB · {preset.dimension}-d ·{" "}
+                      {preset.languages}
+                    </option>
+                  ))}
+                </select>
+                {overview?.model.notes && (
+                  <p className="text-[11px] text-muted-foreground">{overview.model.notes}</p>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2.5 text-xs">
-              <Row label="Default model" value={overview?.model.model_id ?? "BAAI/bge-m3"} mono />
-              <Row label="Backend library" value={overview?.model.library ?? "sentence-transformers"} />
+              <Row label="Repo ID" value={overview?.model.model_id ?? "Xenova/bge-m3"} mono />
+              <Row label="Backend library" value={overview?.model.library ?? "onnxruntime"} />
               <Row
                 label="Profile / dim"
                 value={
@@ -210,7 +251,7 @@ export function SettingsView({
                   onClick={() => void handleDownloadModel()}
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Download BGE-M3
+                  Download {activeLabel}
                 </Button>
               )}
               <Button

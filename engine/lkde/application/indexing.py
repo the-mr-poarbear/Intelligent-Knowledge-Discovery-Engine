@@ -106,6 +106,16 @@ class IndexingOrchestrator:
         with self._lock:
             return self._worker is not None and self._worker.is_alive()
 
+    def set_embedding_provider(self, provider: EmbeddingProvider) -> None:
+        """Swap active embedding provider safely when no job is running."""
+        with self._lock:
+            if self._is_active_locked():
+                raise EngineError(
+                    ErrorCode.JOB_CONFLICT,
+                    "Cannot switch embedding model while an indexing job is running.",
+                )
+            self._embedder = provider
+
     def get_status(self) -> dict[str, Any]:
         with self._lock:
             snap = dict(self._snapshot)

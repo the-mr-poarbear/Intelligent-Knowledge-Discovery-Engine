@@ -1,4 +1,4 @@
-"""Core engine application service and RPC handler registration (Phase 3)."""
+"""Core engine application service and RPC handler registration (Phase 3 + ONNX presets)."""
 
 from __future__ import annotations
 
@@ -15,12 +15,14 @@ from lkde.application.indexing import IndexingOrchestrator
 from lkde.domain.errors import EngineError, ErrorCode
 from lkde.domain.models import EnginePaths, JobType, StorageUsage
 from lkde.infrastructure.chunking.recursive import RecursiveStructureChunker
-from lkde.infrastructure.embeddings.bge_m3 import (
-    DEFAULT_DIMENSION,
-    DEFAULT_MODEL_ID,
-    SentenceTransformersEmbeddingProvider,
-    is_valid_local_model_dir,
+from lkde.infrastructure.embeddings.bge_m3 import is_valid_local_model_dir
+from lkde.infrastructure.embeddings.catalog import (
+    DEFAULT_PRESET_ID,
+    get_preset,
+    has_preset,
+    list_presets,
 )
+from lkde.infrastructure.embeddings.factory import build_embedding_provider
 from lkde.infrastructure.ipc.server import JsonRpcServer
 from lkde.infrastructure.logging import configure_logging
 from lkde.infrastructure.memory import get_pid, get_process_rss_mb
@@ -43,8 +45,8 @@ from lkde.infrastructure.storage.sqlite.repositories import (
 
 logger = logging.getLogger("lkde.engine")
 
-DEFAULT_EMBEDDING_LIBRARY = "sentence-transformers"
-SETTING_MODEL_DIR_KEY = "embedding.model_dir"
+SETTING_PRESET_KEY = "embedding.preset_id"
+SETTING_MODEL_DIR_PREFIX = "embedding.model_dir."
 
 Notifier = Callable[[str, dict[str, Any]], None]
 
@@ -71,7 +73,7 @@ class EngineService:
         self._jobs: JobRepository | None = None
         self._events: EventRepository | None = None
         self._vectors: QdrantLocalVectorStore | None = None
-        self._embedder: SentenceTransformersEmbeddingProvider | None = None
+        self._embedder: Any = None
         self._indexer: IndexingOrchestrator | None = None
         self._download_thread: threading.Thread | None = None
         self._supported_extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
@@ -86,6 +88,8 @@ class EngineService:
         server.register("storage.rebuild_index", self.storage_rebuild_index)
 
         # Settings & local model management (Phase 3)
+        server.register("settings.list_model_presets", self.settings_list_model_presets)
+        server.register("settings.set_model_preset", self.settings_set_model_preset)
         server.register("settings.get_model_status", self.get_model_status)
         server.register("settings.set_model_dir", self.settings_set_model_dir)
         server.register("settings.download_model", self.settings_download_model)
@@ -128,6 +132,23 @@ class EngineService:
                 "Engine must be initialized via 'system.initialize' before calling this method.",
             )
         return self._paths
+
+    def _model_dir_setting_key(self, preset_id: str) -> str:
+        return f"{SETTING_MODEL_DIR_PREFIX}{preset_id}"
+
+    def _model_status_dict(self) -> dict[str, Any]:
+        assert self._embedder is not None
+        preset = self._embedder.preset
+        status = self._embedder.get_status().to_dict()
+        status["preset_id"] = preset.preset_id
+        status["label"] = preset.label
+        status["backend"] = preset.backend
+        status["profile_id"] = preset.profile_id
+        status["dimension"] = preset.dimension
+        status["approx_size_mb"] = preset.approx_size_mb
+        status["languages"] = preset.languages
+        status["notes"] = preset.notes
+        return status
 
     def initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         client_protocol = params.get("protocol_version", PROTOCOL_VERSION)
@@ -176,12 +197,17 @@ class EngineService:
         parser_registry = build_default_parser_registry()
         chunker = RecursiveStructureChunker()
 
-        saved_model_dir = settings.get(SETTING_MODEL_DIR_KEY)
-        override_path = Path(saved_model_dir) if isinstance(saved_model_dir, str) and saved_model_dir.strip() else None
-        embedder = SentenceTransformersEmbeddingProvider(
+        saved_preset_id = settings.get(SETTING_PRESET_KEY, DEFAULT_PRESET_ID)
+        preset = get_preset(saved_preset_id if isinstance(saved_preset_id, str) else DEFAULT_PRESET_ID)
+        saved_model_dir = settings.get(self._model_dir_setting_key(preset.preset_id))
+        override_path = (
+            Path(saved_model_dir)
+            if isinstance(saved_model_dir, str) and saved_model_dir.strip()
+            else None
+        )
+        embedder = build_embedding_provider(
+            preset=preset,
             models_root=paths.models_dir,
-            model_id=DEFAULT_MODEL_ID,
-            dimension=DEFAULT_DIMENSION,
             local_dir_override=override_path,
         )
 
@@ -221,6 +247,7 @@ class EngineService:
                 "version": __version__,
                 "protocol": PROTOCOL_VERSION,
                 "schema_version": schema_version,
+                "preset": preset.preset_id,
                 "data_dir": str(paths.root),
                 "model_cached": embedder.is_available(),
                 "pid": get_pid(),
@@ -233,7 +260,7 @@ class EngineService:
                 "state": self._state,
                 "initialized": True,
                 "phase": 3,
-                "message": "Local engine ready (Phase 3 embeddings & Qdrant enabled).",
+                "message": f"Local engine ready ({preset.label}).",
             },
         )
 
@@ -254,7 +281,7 @@ class EngineService:
                 "search": False,
                 "watcher": False,
                 "evaluation": False,
-                "model_library": DEFAULT_EMBEDDING_LIBRARY,
+                "model_library": preset.backend,
             },
         }
 
@@ -289,22 +316,74 @@ class EngineService:
         assert self._indexer is not None
         return self._indexer.rebuild_vector_index()
 
+    def settings_list_model_presets(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._embedder is not None
+        return {
+            "active_preset_id": self._embedder.preset.preset_id,
+            "presets": list_presets(),
+        }
+
+    def settings_set_model_preset(self, params: dict[str, Any]) -> dict[str, Any]:
+        paths = self._require_initialized()
+        assert self._settings is not None and self._indexer is not None and self._embedder is not None
+        if self._download_thread is not None and self._download_thread.is_alive():
+            raise EngineError(
+                ErrorCode.JOB_CONFLICT,
+                "Cancel or wait for the active model download before switching presets.",
+            )
+        if self._indexer.is_running():
+            raise EngineError(
+                ErrorCode.JOB_CONFLICT,
+                "Cannot switch embedding preset while an indexing job is running.",
+            )
+        preset_id = params.get("preset_id")
+        if not isinstance(preset_id, str) or not has_preset(preset_id):
+            raise EngineError(
+                ErrorCode.VALIDATION_ERROR,
+                f"Unknown embedding model preset: {preset_id}",
+            )
+        preset = get_preset(preset_id)
+        saved_dir = self._settings.get(self._model_dir_setting_key(preset.preset_id))
+        override_path = (
+            Path(saved_dir) if isinstance(saved_dir, str) and saved_dir.strip() else None
+        )
+
+        new_embedder = build_embedding_provider(
+            preset=preset,
+            models_root=paths.models_dir,
+            local_dir_override=override_path,
+        )
+        self._indexer.set_embedding_provider(new_embedder)
+        self._embedder.unload()
+        self._embedder = new_embedder
+        self._settings.set(SETTING_PRESET_KEY, preset.preset_id)
+
+        status = self._model_status_dict()
+        self._notifier(
+            "model.load_progress",
+            {
+                "state": "ready",
+                "model_id": preset.repo_id,
+                "local_dir": status["local_dir"],
+                "message": f"Switched embedding model preset to {preset.label}.",
+            },
+        )
+        return {"model": status}
+
     def get_model_status(self, params: dict[str, Any]) -> dict[str, Any]:
         paths = self._require_initialized()
         assert self._embedder is not None
         requested_model = params.get("model_id")
         if requested_model is None or requested_model == self._embedder.model_id:
-            status = self._embedder.get_status().to_dict()
-            status["profile_id"] = self._embedder.profile_id
-            status["dimension"] = self._embedder.dimension
-            return status
+            return self._model_status_dict()
 
         if not isinstance(requested_model, str) or not requested_model.strip():
             raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'model_id' must be a non-empty string.")
         target = paths.models_dir / requested_model.replace("/", "--")
         return {
             "model_id": requested_model,
-            "library": DEFAULT_EMBEDDING_LIBRARY,
+            "library": self._embedder.preset.backend,
             "local_dir": str(target),
             "is_cached": is_valid_local_model_dir(target),
             "is_loaded": False,
@@ -316,11 +395,12 @@ class EngineService:
     def settings_set_model_dir(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_initialized()
         assert self._embedder is not None and self._settings is not None
+        key = self._model_dir_setting_key(self._embedder.preset.preset_id)
         raw_dir = params.get("local_dir")
         if raw_dir is None or (isinstance(raw_dir, str) and not raw_dir.strip()):
-            self._settings.delete(SETTING_MODEL_DIR_KEY)
+            self._settings.delete(key)
             self._embedder.set_local_dir(None)
-            return {"model": self._embedder.get_status().to_dict()}
+            return {"model": self._model_status_dict()}
 
         if not isinstance(raw_dir, str):
             raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'local_dir' must be a string or null.")
@@ -328,13 +408,22 @@ class EngineService:
         if not is_valid_local_model_dir(target):
             raise EngineError(
                 ErrorCode.VALIDATION_ERROR,
-                "Selected folder does not contain a valid model (expected config.json and *.safetensors or *.bin weights).",
+                "Selected folder does not contain a valid PyTorch (config.json + .safetensors/.bin) "
+                "or ONNX (tokenizer.json + .onnx) model.",
                 {"local_dir": str(target)},
             )
-        self._settings.set(SETTING_MODEL_DIR_KEY, str(target))
+        self._settings.set(key, str(target))
         self._embedder.set_local_dir(target)
-        status = self._embedder.get_status().to_dict()
-        self._notifier("model.load_progress", {"state": "ready", "model_id": self._embedder.model_id, "local_dir": str(target), "message": "Local model folder configured."})
+        status = self._model_status_dict()
+        self._notifier(
+            "model.load_progress",
+            {
+                "state": "ready",
+                "model_id": self._embedder.model_id,
+                "local_dir": str(target),
+                "message": "Local model folder configured.",
+            },
+        )
         return {"model": status}
 
     def settings_download_model(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -366,8 +455,7 @@ class EngineService:
     def settings_cancel_model_download(self, _params: dict[str, Any]) -> dict[str, Any]:
         self._require_initialized()
         assert self._embedder is not None
-        cancelled = self._embedder.cancel_download()
-        return {"cancelling": cancelled}
+        return {"cancelling": self._embedder.cancel_download()}
 
     def get_overview(self, _params: dict[str, Any]) -> dict[str, Any]:
         paths = self._require_initialized()
@@ -383,6 +471,7 @@ class EngineService:
             "stats": self._documents.get_aggregate_stats(),
             "storage": self.get_storage_usage({}),
             "model": self.get_model_status({}),
+            "model_presets": list_presets(),
             "indexing": self._indexer.get_status(),
             "supported_extensions": list(self._supported_extensions),
             "recent_activity": self._events.list_recent(limit=20),

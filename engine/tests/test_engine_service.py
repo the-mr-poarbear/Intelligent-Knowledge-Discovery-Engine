@@ -51,18 +51,27 @@ def test_initialize_creates_dirs_and_emits_status(tmp_path: Path) -> None:
     assert events[0][0] == "system.status"
     assert events[0][1]["state"] == "ready"
 
-    # Write dummy cached model files (config + weights) and verify detection
-    model_dir = tmp_path / "models" / "BAAI--bge-m3"
-    model_dir.mkdir(parents=True)
-    (model_dir / "config.json").write_text("{}", encoding="utf-8")
-    (model_dir / "model.safetensors").write_bytes(b"weights")
+    # Write dummy cached ONNX model files (tokenizer.json + onnx/model_quantized.onnx) and verify detection
+    model_dir = tmp_path / "models" / "bge-m3-onnx-int8"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"weights")
 
     overview = service.get_overview({})
     assert overview["engine_state"] == "ready"
     assert overview["stats"]["indexed_documents"] == 0
+    assert overview["model"]["preset_id"] == "bge-m3-onnx-int8"
+    assert overview["model"]["library"] == "onnxruntime"
     assert overview["model"]["is_cached"] is True
     assert overview["model"]["size_bytes"] == 9
     assert overview["storage"]["models_bytes"] == 9
+
+    # Switching preset persists in SQLite and updates active model metadata
+    switched = service.settings_set_model_preset({"preset_id": "multilingual-e5-small-onnx-int8"})
+    assert switched["model"]["preset_id"] == "multilingual-e5-small-onnx-int8"
+    assert switched["model"]["dimension"] == 384
+    assert switched["model"]["is_cached"] is False
+    assert len(service.settings_list_model_presets({})["presets"]) >= 4
 
     assert service.shutdown({}) == {"ok": True}
     assert shutdown_called is True

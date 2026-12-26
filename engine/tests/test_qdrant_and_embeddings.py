@@ -233,3 +233,54 @@ def test_download_model_progress_and_cancel(tmp_path: Path, monkeypatch) -> None
     assert events[-1]["state"] == "cancelled"
     assert provider.cancel_download() is False
 
+
+def test_onnx_provider_pooling_prefixes_and_normalization(tmp_path: Path) -> None:
+    import numpy as np
+
+    from lkde.infrastructure.embeddings.catalog import get_preset
+    from lkde.infrastructure.embeddings.onnx_provider import (
+        OnnxEmbeddingProvider,
+        is_valid_onnx_model_dir,
+    )
+
+    model_dir = tmp_path / "models" / "multilingual-e5-small-onnx-int8"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"fake")
+    assert is_valid_onnx_model_dir(model_dir) is True
+
+    preset = get_preset("multilingual-e5-small-onnx-int8")
+    provider = OnnxEmbeddingProvider(preset=preset, models_root=tmp_path / "models")
+    seen_texts: list[str] = []
+
+    class FakeEncoded:
+        def __init__(self) -> None:
+            self.ids = [1, 2, 0]
+            self.attention_mask = [1, 1, 0]
+
+    class FakeTokenizer:
+        def encode_batch(self, texts: list[str]):
+            seen_texts.extend(texts)
+            return [FakeEncoded() for _ in texts]
+
+    class FakeSession:
+        def run(self, _outputs, feeds):
+            bs = feeds["input_ids"].shape[0]
+            # token 0 = [3, 4], token 1 = [1, 0], padded token 2 = [100, 100] (must be masked out!)
+            hidden = np.tile(np.array([[[3.0, 4.0], [1.0, 0.0], [100.0, 100.0]]], dtype=np.float32), (bs, 1, 1))
+            return [hidden]
+
+    provider._session = FakeSession()
+    provider._tokenizer = FakeTokenizer()
+    provider._input_names = {"input_ids", "attention_mask"}
+
+    doc_vecs = provider.embed_documents(["hello"])
+    q_vec = provider.embed_query("world")
+    assert seen_texts == ["passage: hello", "query: world"]
+    # Mean of [3,4] and [1,0] is [2,2] -> normalized is [1/sqrt(2), 1/sqrt(2)]
+    assert abs(doc_vecs[0][0] - math.sqrt(0.5)) < 1e-5
+    assert abs(q_vec[1] - math.sqrt(0.5)) < 1e-5
+    norm = math.sqrt(sum(x * x for x in doc_vecs[0]))
+    assert abs(norm - 1.0) < 1e-5
+
+

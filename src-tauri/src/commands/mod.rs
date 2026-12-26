@@ -277,6 +277,27 @@ pub async fn documents_get_preview(
 // --- Phase 3: Model Management & Vector Storage ---
 
 #[tauri::command]
+pub async fn settings_list_model_presets(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.list_model_presets", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_set_model_preset(
+    state: State<'_, AppState>,
+    preset_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.set_model_preset", json!({ "preset_id": preset_id }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn settings_set_model_dir(
     state: State<'_, AppState>,
     local_dir: Option<String>,
