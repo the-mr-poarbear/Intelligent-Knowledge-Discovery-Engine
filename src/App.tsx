@@ -5,7 +5,14 @@ import { OverviewView } from "@/features/overview/OverviewView";
 import { SearchView } from "@/features/search/SearchView";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { ipc, isTauriRuntime } from "@/lib/ipc";
-import type { HostEngineStatus, NavSection, OverviewSnapshot, PingResult } from "@/types/ipc";
+import type {
+  HostEngineStatus,
+  IndexingProgress,
+  ModelLoadProgress,
+  NavSection,
+  OverviewSnapshot,
+  PingResult,
+} from "@/types/ipc";
 
 export default function App() {
   const isTauri = isTauriRuntime();
@@ -13,6 +20,8 @@ export default function App() {
   const [overviewTab, setOverviewTab] = useState<"summary" | "evaluation">("summary");
   const [engineStatus, setEngineStatus] = useState<HostEngineStatus | null>(null);
   const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
+  const [indexingProgress, setIndexingProgress] = useState<IndexingProgress | null>(null);
+  const [modelProgress, setModelProgress] = useState<ModelLoadProgress | null>(null);
   const [lastPing, setLastPing] = useState<PingResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,6 +33,7 @@ export default function App() {
       if (status.state === "ready") {
         const snap = await ipc.getOverview();
         setOverview(snap);
+        setIndexingProgress(snap.indexing ?? null);
         setError(null);
       } else if (status.last_error) {
         setError(status.last_error);
@@ -65,6 +75,21 @@ export default function App() {
       .onEngineEvent((evt) => {
         if (evt.method === "system.status") {
           void refreshAll();
+        } else if (evt.method === "indexing.progress") {
+          setIndexingProgress(evt.params as unknown as IndexingProgress);
+        } else if (evt.method === "indexing.job_state") {
+          void refreshAll();
+        } else if (evt.method === "model.load_progress") {
+          const payload = evt.params as unknown as ModelLoadProgress;
+          setModelProgress(payload);
+          if (
+            payload.state === "completed" ||
+            payload.state === "ready" ||
+            payload.state === "cancelled" ||
+            payload.state === "error"
+          ) {
+            void refreshAll();
+          }
         }
       })
       .then((fn) => {
@@ -101,11 +126,22 @@ export default function App() {
               onPing={() => void handlePing()}
             />
           )}
-          {active === "indexing" && <IndexingView />}
+          {active === "indexing" && (
+            <IndexingView
+              isTauri={isTauri}
+              progress={indexingProgress}
+              modelCached={Boolean(overview?.model.is_cached)}
+              onOpenSettings={() => setActive("settings")}
+              onDataChanged={() => void refreshAll()}
+            />
+          )}
           {active === "search" && <SearchView />}
           {active === "settings" && (
             <SettingsView
               overview={overview}
+              isTauri={isTauri}
+              modelProgress={modelProgress}
+              onRefresh={() => void refreshAll()}
               onOpenEvaluation={() => {
                 setOverviewTab("evaluation");
                 setActive("overview");

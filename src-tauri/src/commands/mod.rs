@@ -62,3 +62,255 @@ pub async fn engine_restart(app: AppHandle, state: State<'_, AppState>) -> Resul
         .await
         .map_err(|e| e.to_string())
 }
+
+// --- Phase 2: Folders ---
+
+#[tauri::command]
+pub async fn folders_list(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("folders.list", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn folders_add(
+    state: State<'_, AppState>,
+    path: String,
+    display_name: Option<String>,
+    extensions: Option<Vec<String>>,
+    exclude_globs: Option<Vec<String>>,
+    options: Option<Value>,
+) -> Result<Value, String> {
+    let mut params = json!({ "path": path });
+    if let Some(v) = display_name {
+        params["display_name"] = json!(v);
+    }
+    if let Some(v) = extensions {
+        params["extensions"] = json!(v);
+    }
+    if let Some(v) = exclude_globs {
+        params["exclude_globs"] = json!(v);
+    }
+    if let Some(v) = options {
+        params["options"] = v;
+    }
+    state
+        .sidecar
+        .call("folders.add", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn folders_update(
+    state: State<'_, AppState>,
+    folder_id: String,
+    display_name: Option<String>,
+    extensions: Option<Vec<String>>,
+    exclude_globs: Option<Vec<String>>,
+    options: Option<Value>,
+    is_enabled: Option<bool>,
+) -> Result<Value, String> {
+    let mut params = json!({ "folder_id": folder_id });
+    if let Some(v) = display_name {
+        params["display_name"] = json!(v);
+    }
+    if let Some(v) = extensions {
+        params["extensions"] = json!(v);
+    }
+    if let Some(v) = exclude_globs {
+        params["exclude_globs"] = json!(v);
+    }
+    if let Some(v) = options {
+        params["options"] = v;
+    }
+    if let Some(v) = is_enabled {
+        params["is_enabled"] = json!(v);
+    }
+    state
+        .sidecar
+        .call("folders.update", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn folders_remove(
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("folders.remove", json!({ "folder_id": folder_id }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// --- Phase 2: Indexing Jobs ---
+
+#[tauri::command]
+pub async fn indexing_start(
+    state: State<'_, AppState>,
+    job_type: Option<String>,
+    folder_id: Option<String>,
+) -> Result<Value, String> {
+    let mut params = json!({ "job_type": job_type.unwrap_or_else(|| "incremental".into()) });
+    if let Some(id) = folder_id {
+        params["folder_id"] = json!(id);
+    }
+    state
+        .sidecar
+        .call("indexing.start", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn indexing_pause(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("indexing.pause", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn indexing_resume(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("indexing.resume", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn indexing_cancel(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("indexing.cancel", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn indexing_get_status(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("indexing.get_status", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn indexing_list_failed(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "indexing.list_failed",
+            json!({ "limit": limit.unwrap_or(100), "offset": offset.unwrap_or(0) }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn indexing_retry_failed(
+    state: State<'_, AppState>,
+    document_ids: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let params = match document_ids {
+        Some(ids) => json!({ "document_ids": ids }),
+        None => json!({}),
+    };
+    state
+        .sidecar
+        .call("indexing.retry_failed", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// --- Phase 2: Documents & Activity ---
+
+#[tauri::command]
+pub async fn documents_list_activity(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "documents.list_activity",
+            json!({ "limit": limit.unwrap_or(30), "offset": offset.unwrap_or(0) }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn documents_get_preview(
+    state: State<'_, AppState>,
+    document_id: String,
+    chunk_id: Option<String>,
+    window: Option<u32>,
+) -> Result<Value, String> {
+    let mut params = json!({
+        "document_id": document_id,
+        "window": window.unwrap_or(6),
+    });
+    if let Some(cid) = chunk_id {
+        params["chunk_id"] = json!(cid);
+    }
+    state
+        .sidecar
+        .call("documents.get_preview", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// --- Phase 3: Model Management & Vector Storage ---
+
+#[tauri::command]
+pub async fn settings_set_model_dir(
+    state: State<'_, AppState>,
+    local_dir: Option<String>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.set_model_dir", json!({ "local_dir": local_dir }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_download_model(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.download_model", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_cancel_model_download(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.cancel_model_download", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn storage_rebuild_index(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("storage.rebuild_index", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}

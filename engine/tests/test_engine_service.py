@@ -40,7 +40,10 @@ def test_initialize_creates_dirs_and_emits_status(tmp_path: Path) -> None:
         {"protocol_version": PROTOCOL_VERSION, "data_dir": str(tmp_path), "log_level": "DEBUG"}
     )
     assert init_res["protocol_version"] == PROTOCOL_VERSION
-    assert init_res["phase"] == 1
+    assert init_res["phase"] == 3
+    assert init_res["capabilities"]["indexing"] is True
+    assert init_res["capabilities"]["embeddings"] is True
+    assert (tmp_path / "db" / "lkde.sqlite").is_file()
     assert (tmp_path / "db").is_dir()
     assert (tmp_path / "qdrant").is_dir()
     assert (tmp_path / "models").is_dir()
@@ -48,17 +51,18 @@ def test_initialize_creates_dirs_and_emits_status(tmp_path: Path) -> None:
     assert events[0][0] == "system.status"
     assert events[0][1]["state"] == "ready"
 
-    # Write a dummy cached model file and verify detection
+    # Write dummy cached model files (config + weights) and verify detection
     model_dir = tmp_path / "models" / "BAAI--bge-m3"
     model_dir.mkdir(parents=True)
     (model_dir / "config.json").write_text("{}", encoding="utf-8")
+    (model_dir / "model.safetensors").write_bytes(b"weights")
 
     overview = service.get_overview({})
     assert overview["engine_state"] == "ready"
     assert overview["stats"]["indexed_documents"] == 0
     assert overview["model"]["is_cached"] is True
-    assert overview["model"]["size_bytes"] == 2
-    assert overview["storage"]["models_bytes"] == 2
+    assert overview["model"]["size_bytes"] == 9
+    assert overview["storage"]["models_bytes"] == 9
 
     assert service.shutdown({}) == {"ok": True}
     assert shutdown_called is True

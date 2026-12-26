@@ -25,11 +25,27 @@ pub fn run() {
             commands::engine_get_storage_usage,
             commands::engine_get_model_status,
             commands::engine_restart,
+            commands::folders_list,
+            commands::folders_add,
+            commands::folders_update,
+            commands::folders_remove,
+            commands::indexing_start,
+            commands::indexing_pause,
+            commands::indexing_resume,
+            commands::indexing_cancel,
+            commands::indexing_get_status,
+            commands::indexing_list_failed,
+            commands::indexing_retry_failed,
+            commands::documents_list_activity,
+            commands::documents_get_preview,
+            commands::settings_set_model_dir,
+            commands::settings_download_model,
+            commands::settings_cancel_model_download,
+            commands::storage_rebuild_index,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let sidecar = Arc::clone(&app.state::<AppState>().sidecar);
-            // Spawn sidecar asynchronously so the window opens immediately.
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = sidecar.start(&handle).await {
                     eprintln!("[lkde-host] sidecar startup error: {err}");

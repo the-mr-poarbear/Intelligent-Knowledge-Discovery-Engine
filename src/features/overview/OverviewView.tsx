@@ -125,7 +125,11 @@ export function OverviewView({
             />
             <StatCard
               title="Last sync"
-              value={overview?.stats.last_sync_at ?? "Never"}
+              value={
+                overview?.stats.last_sync_at
+                  ? new Date(overview.stats.last_sync_at).toLocaleString()
+                  : "Never"
+              }
               hint={
                 lastPing
                   ? `IPC ok · ${lastPing.memory_mb.toFixed(1)} MB`
@@ -211,14 +215,44 @@ export function OverviewView({
             <CardHeader>
               <CardTitle>Recent Activity</CardTitle>
               <CardDescription>
-                File discovery, indexing, and change-detection events appear here starting in Phase 2.
+                Latest file discovery, indexing, rename, deletion, and failure events from SQLite.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
-                No indexing events yet. Folder discovery and SQLite event logging will be enabled in
-                Phase 2.
-              </div>
+              {!overview || overview.recent_activity.length === 0 ? (
+                <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
+                  No indexing events yet. Add a folder in Indexing and start a scan.
+                </div>
+              ) : (
+                <div className="divide-y divide-border rounded-md border border-border">
+                  {overview.recent_activity.slice(0, 12).map((evt) => (
+                    <div
+                      key={evt.event_id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Badge
+                          variant={
+                            evt.event_type === "failed"
+                              ? "destructive"
+                              : evt.event_type === "indexed"
+                                ? "success"
+                                : "neutral"
+                          }
+                        >
+                          {evt.event_type}
+                        </Badge>
+                        <span className="truncate font-mono text-[11px] text-foreground" title={evt.path}>
+                          {evt.path}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {new Date(evt.created_at).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
         </>

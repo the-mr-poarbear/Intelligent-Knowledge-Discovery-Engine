@@ -1,23 +1,112 @@
-import { FlaskConical } from "lucide-react";
+import { useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Database, Download, FlaskConical, FolderOpen, RotateCcw, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ipc } from "@/lib/ipc";
 import { formatBytes } from "@/lib/utils";
-import type { OverviewSnapshot } from "@/types/ipc";
+import type { ModelLoadProgress, OverviewSnapshot } from "@/types/ipc";
 
 interface SettingsViewProps {
   overview: OverviewSnapshot | null;
+  isTauri: boolean;
+  modelProgress: ModelLoadProgress | null;
+  onRefresh: () => void;
   onOpenEvaluation: () => void;
 }
 
-export function SettingsView({ overview, onOpenEvaluation }: SettingsViewProps) {
+export function SettingsView({
+  overview,
+  isTauri,
+  modelProgress,
+  onRefresh,
+  onOpenEvaluation,
+}: SettingsViewProps) {
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const isDownloading = modelProgress?.state === "downloading";
+  const modelCached = Boolean(overview?.model.is_cached);
+
+  const handleChooseLocalModel = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      setNotice(null);
+      const picked = await open({ directory: true, multiple: false });
+      if (!picked || typeof picked !== "string") return;
+      setBusy(true);
+      await ipc.setModelDir(picked);
+      setNotice("Local model folder configured. Engine will stay strictly offline.");
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetModelDir = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      setNotice(null);
+      setBusy(true);
+      await ipc.setModelDir(null);
+      setNotice("Reset model directory to default cache location.");
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDownloadModel = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      setNotice(null);
+      await ipc.downloadModel();
+      setNotice("Downloading BGE-M3 into local model cache...");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      await ipc.cancelModelDownload();
+      setNotice("Cancelling BGE-M3 download...");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRebuildVectors = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      setNotice(null);
+      const res = await ipc.rebuildVectorIndex();
+      setNotice(`Vector rebuild started for ${res.total} document(s).`);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground">Settings</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Local model storage, retrieval preferences, and storage paths.
+            Local model storage, Qdrant vector persistence, and application preferences.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={onOpenEvaluation}>
@@ -26,52 +115,171 @@ export function SettingsView({ overview, onOpenEvaluation }: SettingsViewProps) 
         </Button>
       </div>
 
+      {error && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-foreground">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-lg border border-success/30 bg-success/10 px-4 py-3 text-sm text-foreground">
+          {notice}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardTitle>Embedding Model</CardTitle>
-              <Badge variant={overview?.model.is_cached ? "success" : "warning"}>
-                {overview?.model.is_cached ? "Cached" : "Prompt on first use"}
+              <Badge variant={modelCached ? "success" : isDownloading ? "warning" : "warning"}>
+                {isDownloading ? "Downloading…" : modelCached ? "Cached locally" : "Not downloaded"}
               </Badge>
             </div>
             <CardDescription>
               First-use download stores BGE-M3 locally; afterward the app stays strictly offline.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2.5 text-xs">
-            <Row label="Default model" value={overview?.model.model_id ?? "BAAI/bge-m3"} mono />
-            <Row
-              label="Backend library"
-              value={overview?.model.library ?? "sentence-transformers"}
-            />
-            <Row label="Offline mode" value="Enabled after download" />
-            <Row
-              label="Model directory"
-              value={
-                overview?.paths.models_dir ??
-                "%LOCALAPPDATA%\\LocalKnowledgeDiscoveryEngine\\models"
-              }
-              mono
-            />
+          <CardContent className="space-y-4">
+            <div className="space-y-2.5 text-xs">
+              <Row label="Default model" value={overview?.model.model_id ?? "BAAI/bge-m3"} mono />
+              <Row label="Backend library" value={overview?.model.library ?? "sentence-transformers"} />
+              <Row
+                label="Profile / dim"
+                value={
+                  overview?.model.profile_id
+                    ? `${overview.model.profile_id} (${overview.model.dimension ?? 1024}-d)`
+                    : "bge-m3:1024:v1"
+                }
+                mono
+              />
+              <Row label="Device" value={overview?.model.device ?? "cpu"} />
+              <Row label="Cache size" value={overview ? formatBytes(overview.model.size_bytes) : "—"} />
+              <Row
+                label="Model directory"
+                value={
+                  overview?.model.local_dir ??
+                  "%LOCALAPPDATA%\\LocalKnowledgeDiscoveryEngine\\models\\BAAI--bge-m3"
+                }
+                mono
+              />
+            </div>
+
+            {(isDownloading || modelProgress?.message) && (
+              <div className="space-y-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs">
+                {isDownloading && (
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full bg-primary transition-all duration-200 ${
+                        (modelProgress?.total_bytes ?? 0) === 0 ? "w-1/4 animate-pulse" : ""
+                      }`}
+                      style={
+                        (modelProgress?.total_bytes ?? 0) > 0
+                          ? { width: `${Math.min(100, Math.max(2, modelProgress?.percent ?? 0))}%` }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                  <span className="truncate">{modelProgress?.message ?? "Preparing download..."}</span>
+                  {isDownloading && (modelProgress?.total_bytes ?? 0) > 0 && (
+                    <span className="shrink-0 font-mono text-[11px] text-foreground">
+                      {formatBytes(modelProgress?.downloaded_bytes ?? 0)} /{" "}
+                      {formatBytes(modelProgress?.total_bytes ?? 0)} (
+                      {(modelProgress?.percent ?? 0).toFixed(1)}%)
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              {isDownloading ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleCancelDownload()}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Cancel download
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={!isTauri || busy || modelCached}
+                  onClick={() => void handleDownloadModel()}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download BGE-M3
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!isTauri || busy || isDownloading}
+                onClick={() => void handleChooseLocalModel()}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Use local folder…
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!isTauri || busy || isDownloading}
+                onClick={() => void handleResetModelDir()}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset path
+              </Button>
+            </div>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>Local Storage</CardTitle>
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle>Local Storage &amp; Qdrant</CardTitle>
+              <Badge variant="neutral">
+                {overview?.storage.vector_count ?? 0} vectors
+              </Badge>
+            </div>
             <CardDescription>
-              SQLite is the source of truth; Qdrant and FTS5 indexes remain rebuildable.
+              SQLite is the source of truth; Qdrant and FTS5 indexes can always be rebuilt.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2.5 text-xs">
-            <Row label="SQLite DB" value={overview?.paths.sqlite_path ?? "—"} mono />
-            <Row label="Qdrant store" value={overview?.paths.qdrant_dir ?? "—"} mono />
-            <Row label="Logs" value={overview?.paths.log_path ?? "—"} mono />
-            <Row
-              label="Total disk usage"
-              value={overview ? formatBytes(overview.storage.total_bytes) : "—"}
-            />
+          <CardContent className="space-y-4">
+            <div className="space-y-2.5 text-xs">
+              <Row label="SQLite DB" value={overview?.paths.sqlite_path ?? "—"} mono />
+              <Row label="Qdrant store" value={overview?.paths.qdrant_dir ?? "—"} mono />
+              <Row
+                label="Collection"
+                value={overview?.storage.collection ?? "chunks__bge_m3__1024__v1"}
+                mono
+              />
+              <Row
+                label="Embedded docs"
+                value={
+                  overview
+                    ? `${overview.stats.embedded_documents ?? 0} / ${overview.stats.indexed_documents}`
+                    : "—"
+                }
+              />
+              <Row label="Logs" value={overview?.paths.log_path ?? "—"} mono />
+              <Row
+                label="Total disk usage"
+                value={overview ? formatBytes(overview.storage.total_bytes) : "—"}
+              />
+            </div>
+
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!isTauri || !modelCached || busy}
+              onClick={() => void handleRebuildVectors()}
+            >
+              <Database className="h-3.5 w-3.5" />
+              Rebuild Vector Index
+            </Button>
           </CardContent>
         </Card>
       </div>
@@ -79,17 +287,17 @@ export function SettingsView({ overview, onOpenEvaluation }: SettingsViewProps) 
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
-            <CardTitle>Retrieval & Preferences</CardTitle>
-            <Badge variant="neutral">Phase 4+</Badge>
+            <CardTitle>Retrieval &amp; Preferences</CardTitle>
+            <Badge variant="neutral">Phase 4</Badge>
           </div>
           <CardDescription>
-            RRF fusion parameters, cross-encoder reranking toggle, startup consistency scan, and
-            log verbosity will become editable here as backend settings persist to SQLite.
+            RRF fusion parameters, cross-encoder reranking toggle, and startup consistency scan
+            preferences will become editable here in Phase 4–5.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="rounded-md border border-dashed border-border px-4 py-6 text-xs text-muted-foreground">
-            Interactive settings editing requires the SQLite schema introduced in Phase 2.
+            Search, dense/BM25 fusion weights, and optional reranking arrive in Phase 4.
           </div>
         </CardContent>
       </Card>
