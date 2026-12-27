@@ -12,6 +12,7 @@ from typing import Any
 
 from lkde import PROTOCOL_VERSION, __version__
 from lkde.application.indexing import IndexingOrchestrator
+from lkde.application.search import RetrievalConfig, SearchService
 from lkde.domain.errors import EngineError, ErrorCode
 from lkde.domain.models import EnginePaths, JobType, StorageUsage
 from lkde.infrastructure.chunking.recursive import RecursiveStructureChunker
@@ -28,6 +29,11 @@ from lkde.infrastructure.logging import configure_logging
 from lkde.infrastructure.memory import get_pid, get_process_rss_mb
 from lkde.infrastructure.parsers.registry import build_default_parser_registry
 from lkde.infrastructure.paths import directory_size_bytes, resolve_engine_paths
+from lkde.infrastructure.retrieval.bm25 import Bm25KeywordRetriever
+from lkde.infrastructure.retrieval.dense import DenseRetriever
+from lkde.infrastructure.retrieval.formatter import ResultFormatter
+from lkde.infrastructure.retrieval.query_embedder import QueryEmbedder
+from lkde.infrastructure.retrieval.reranker import OnnxCrossEncoderReranker
 from lkde.infrastructure.storage.qdrant.store import (
     QdrantLocalVectorStore,
     collection_name_for_profile,
@@ -47,6 +53,8 @@ logger = logging.getLogger("lkde.engine")
 
 SETTING_PRESET_KEY = "embedding.preset_id"
 SETTING_MODEL_DIR_PREFIX = "embedding.model_dir."
+SETTING_RETRIEVAL_CONFIG_KEY = "retrieval.config"
+DEFAULT_RERANKER_DIR_NAME = "bge-reranker-v2-m3-onnx-int8"
 
 Notifier = Callable[[str, dict[str, Any]], None]
 
@@ -75,6 +83,7 @@ class EngineService:
         self._vectors: QdrantLocalVectorStore | None = None
         self._embedder: Any = None
         self._indexer: IndexingOrchestrator | None = None
+        self._search: SearchService | None = None
         self._download_thread: threading.Thread | None = None
         self._supported_extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
 
@@ -114,6 +123,12 @@ class EngineService:
         server.register("documents.list_activity", self.documents_list_activity)
         server.register("documents.get_preview", self.documents_get_preview)
 
+        # Search & retrieval settings (Phase 4)
+        server.register("search.query", self.search_query)
+        server.register("search.get_facets", self.search_get_facets)
+        server.register("settings.get_retrieval_config", self.settings_get_retrieval_config)
+        server.register("settings.update_retrieval_config", self.settings_update_retrieval_config)
+
     def _require_initialized(self) -> EnginePaths:
         if (
             not self._initialized
@@ -126,6 +141,7 @@ class EngineService:
             or self._vectors is None
             or self._embedder is None
             or self._indexer is None
+            or self._search is None
         ):
             raise EngineError(
                 ErrorCode.ENGINE_NOT_INITIALIZED,
@@ -227,6 +243,21 @@ class EngineService:
             vector_store=vectors,
         )
 
+        saved_retrieval = settings.get(SETTING_RETRIEVAL_CONFIG_KEY)
+        retrieval_config = RetrievalConfig.from_dict(
+            saved_retrieval if isinstance(saved_retrieval, dict) else None
+        )
+        reranker = OnnxCrossEncoderReranker(paths.models_dir / DEFAULT_RERANKER_DIR_NAME)
+        search = SearchService(
+            db=db,
+            query_embedder=QueryEmbedder(embedder),
+            dense_retriever=DenseRetriever(vectors, embedder.profile_id),
+            keyword_retriever=Bm25KeywordRetriever(db),
+            formatter=ResultFormatter(db),
+            reranker=reranker,
+            config=retrieval_config,
+        )
+
         self._paths = paths
         self._db = db
         self._settings = settings
@@ -237,6 +268,7 @@ class EngineService:
         self._vectors = vectors
         self._embedder = embedder
         self._indexer = indexer
+        self._search = search
         self._supported_extensions = parser_registry.supported_extensions()
         self._initialized = True
         self._state = "ready"
@@ -271,14 +303,14 @@ class EngineService:
             "pid": get_pid(),
             "python_version": platform.python_version(),
             "platform": sys_platform_label(),
-            "phase": 3,
+            "phase": 4,
             "paths": paths.to_dict(),
             "supported_extensions": list(self._supported_extensions),
             "recovery": recovery,
             "capabilities": {
                 "indexing": True,
                 "embeddings": True,
-                "search": False,
+                "search": True,
                 "watcher": False,
                 "evaluation": False,
                 "model_library": preset.backend,
@@ -355,6 +387,8 @@ class EngineService:
             local_dir_override=override_path,
         )
         self._indexer.set_embedding_provider(new_embedder)
+        assert self._search is not None
+        self._search.set_embedding_provider(new_embedder)
         self._embedder.unload()
         self._embedder = new_embedder
         self._settings.set(SETTING_PRESET_KEY, preset.preset_id)
@@ -634,6 +668,47 @@ class EngineService:
             raise EngineError(ErrorCode.DOCUMENT_NOT_FOUND, f"Document not found: {document_id}")
         return preview
 
+    # --- Search & retrieval handlers (Phase 4) ---
+
+    def search_query(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._search is not None
+        query = params.get("query")
+        if not isinstance(query, str):
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'query' must be a string.")
+        from lkde.ports.retrieval import RetrievalFilters
+
+        filters = RetrievalFilters.from_dict(params.get("filters"))
+        return self._search.search(
+            query,
+            mode=params.get("mode"),
+            use_reranker=params.get("use_reranker"),
+            limit=int(params.get("limit", 20)),
+            filters=filters,
+            rrf_k=params.get("rrf_k"),
+            dense_weight=params.get("dense_weight"),
+            keyword_weight=params.get("keyword_weight"),
+        )
+
+    def search_get_facets(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._search is not None
+        return self._search.get_facets()
+
+    def settings_get_retrieval_config(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._search is not None
+        return {"config": self._search.get_config().to_dict()}
+
+    def settings_update_retrieval_config(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._search is not None and self._settings is not None
+        merged = {**self._search.get_config().to_dict(), **params}
+        updated = RetrievalConfig.from_dict(merged)
+        self._search.set_config(updated)
+        self._settings.set(SETTING_RETRIEVAL_CONFIG_KEY, updated.to_dict())
+        return {"config": updated.to_dict()}
+
     def shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
         self._state = "stopping"
         logger.info("Engine shutdown requested")
@@ -652,6 +727,7 @@ class EngineService:
         if self._embedder is not None:
             self._embedder.unload()
             self._embedder = None
+        self._search = None
         if self._vectors is not None:
             self._vectors.close()
             self._vectors = None

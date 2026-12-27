@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ActivityEvent,
+  DocumentPreview,
   EngineEventPayload,
   FailedDocument,
   FolderOptions,
@@ -11,6 +12,12 @@ import type {
   ModelStatus,
   OverviewSnapshot,
   PingResult,
+  RetrievalConfig,
+  SearchFacets,
+  SearchFilters,
+  SearchMode,
+  SearchResponse,
+  SourceLocation,
   StorageUsage,
   TrackedFolder,
 } from "@/types/ipc";
@@ -86,6 +93,28 @@ export const ipc = {
     invoke<{ cancelling: boolean }>("settings_cancel_model_download"),
   rebuildVectorIndex: () =>
     invoke<{ job_id: string; status: string; total: number }>("storage_rebuild_index"),
+
+  // Phase 4: Search & Retrieval Config
+  searchQuery: (params: {
+    query: string;
+    mode?: SearchMode;
+    useReranker?: boolean;
+    limit?: number;
+    filters?: SearchFilters;
+  }) => invoke<SearchResponse>("search_query", params),
+  getSearchFacets: () => invoke<SearchFacets>("search_get_facets"),
+  getDocumentPreview: (documentId: string, chunkId?: string, windowSize = 6) =>
+    invoke<DocumentPreview>("documents_get_preview", {
+      documentId,
+      chunkId,
+      window: windowSize,
+    }),
+  getRetrievalConfig: () => invoke<{ config: RetrievalConfig }>("settings_get_retrieval_config"),
+  updateRetrievalConfig: (config: Partial<RetrievalConfig>) =>
+    invoke<{ config: RetrievalConfig }>("settings_update_retrieval_config", { config }),
+  openDocument: (path: string, location?: SourceLocation) =>
+    invoke<void>("os_open_document", { path, location }),
+  revealPath: (path: string) => invoke<void>("os_reveal_path", { path }),
 
   onEngineEvent: (handler: (event: EngineEventPayload) => void): Promise<UnlistenFn> =>
     listen<EngineEventPayload>(ENGINE_EVENT_NAME, (evt) => handler(evt.payload)),

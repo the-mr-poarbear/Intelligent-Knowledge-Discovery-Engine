@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ipc } from "@/lib/ipc";
 import { formatBytes } from "@/lib/utils";
-import type { ModelLoadProgress, OverviewSnapshot } from "@/types/ipc";
+import type { ModelLoadProgress, OverviewSnapshot, RetrievalConfig, SearchMode } from "@/types/ipc";
 
 interface SettingsViewProps {
   overview: OverviewSnapshot | null;
@@ -27,6 +27,34 @@ export function SettingsView({
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [retrievalCfg, setRetrievalCfg] = useState<RetrievalConfig>({
+    default_mode: "hybrid",
+    rrf_k: 60,
+    dense_weight: 1.0,
+    keyword_weight: 1.0,
+    use_reranker: false,
+    candidate_multiplier: 3,
+  });
+
+  useEffect(() => {
+    if (!isTauri) return;
+    void ipc
+      .getRetrievalConfig()
+      .then((res) => setRetrievalCfg(res.config))
+      .catch(() => {});
+  }, [isTauri]);
+
+  const handleSaveRetrieval = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      const res = await ipc.updateRetrievalConfig(retrievalCfg);
+      setRetrievalCfg(res.config);
+      setNotice("Retrieval settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const isDownloading = modelProgress?.state === "downloading";
 
@@ -341,17 +369,91 @@ export function SettingsView({
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
-            <CardTitle>Retrieval &amp; Preferences</CardTitle>
-            <Badge variant="neutral">Phase 4</Badge>
+            <CardTitle>Retrieval &amp; Ranking</CardTitle>
+            <Badge variant="success">Active</Badge>
           </div>
           <CardDescription>
-            RRF fusion parameters, cross-encoder reranking toggle, and startup consistency scan
-            preferences will become editable here in Phase 4–5.
+            Configure default search mode, RRF fusion constant, and retriever weights (saved in
+            SQLite).
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <div className="rounded-md border border-dashed border-border px-4 py-6 text-xs text-muted-foreground">
-            Search, dense/BM25 fusion weights, and optional reranking arrive in Phase 4.
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-4">
+            <label className="space-y-1">
+              <span className="text-muted-foreground">Default mode</span>
+              <select
+                value={retrievalCfg.default_mode}
+                onChange={(e) =>
+                  setRetrievalCfg((c) => ({ ...c, default_mode: e.target.value as SearchMode }))
+                }
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              >
+                <option value="hybrid">Hybrid (RRF)</option>
+                <option value="dense">Semantic (Dense)</option>
+                <option value="keyword">Keyword (BM25)</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-muted-foreground">RRF k</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={retrievalCfg.rrf_k}
+                onChange={(e) =>
+                  setRetrievalCfg((c) => ({ ...c, rrf_k: Number(e.target.value) || 60 }))
+                }
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-muted-foreground">Dense weight</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={0.1}
+                value={retrievalCfg.dense_weight}
+                onChange={(e) =>
+                  setRetrievalCfg((c) => ({ ...c, dense_weight: Number(e.target.value) }))
+                }
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-muted-foreground">BM25 weight</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={0.1}
+                value={retrievalCfg.keyword_weight}
+                onChange={(e) =>
+                  setRetrievalCfg((c) => ({ ...c, keyword_weight: Number(e.target.value) }))
+                }
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={retrievalCfg.use_reranker}
+                onChange={(e) =>
+                  setRetrievalCfg((c) => ({ ...c, use_reranker: e.target.checked }))
+                }
+              />
+              Enable cross-encoder reranking by default (when cached)
+            </label>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!isTauri}
+              onClick={() => void handleSaveRetrieval()}
+            >
+              Save retrieval settings
+            </Button>
           </div>
         </CardContent>
       </Card>

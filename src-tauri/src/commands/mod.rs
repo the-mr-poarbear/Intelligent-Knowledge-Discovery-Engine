@@ -335,3 +335,78 @@ pub async fn storage_rebuild_index(state: State<'_, AppState>) -> Result<Value, 
         .await
         .map_err(|e| e.to_string())
 }
+
+// --- Phase 4: Search & Retrieval Config ---
+
+#[tauri::command]
+pub async fn search_query(
+    state: State<'_, AppState>,
+    query: String,
+    mode: Option<String>,
+    use_reranker: Option<bool>,
+    limit: Option<u32>,
+    filters: Option<Value>,
+) -> Result<Value, String> {
+    let mut params = json!({
+        "query": query,
+        "limit": limit.unwrap_or(20),
+    });
+    if let Some(m) = mode {
+        params["mode"] = json!(m);
+    }
+    if let Some(r) = use_reranker {
+        params["use_reranker"] = json!(r);
+    }
+    if let Some(f) = filters {
+        params["filters"] = f;
+    }
+    state
+        .sidecar
+        .call("search.query", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_get_facets(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("search.get_facets", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_get_retrieval_config(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.get_retrieval_config", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_update_retrieval_config(
+    state: State<'_, AppState>,
+    config: Value,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.update_retrieval_config", config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn os_open_document(
+    app: AppHandle,
+    path: String,
+    location: Option<Value>,
+) -> Result<(), String> {
+    crate::os::opener::open_document(&app, &path, location.as_ref())
+}
+
+#[tauri::command]
+pub fn os_reveal_path(app: AppHandle, path: String) -> Result<(), String> {
+    crate::os::opener::reveal_path(&app, &path)
+}

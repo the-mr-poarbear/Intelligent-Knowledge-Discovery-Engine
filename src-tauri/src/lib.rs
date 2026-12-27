@@ -1,5 +1,6 @@
 mod commands;
 mod ipc;
+mod os;
 mod sidecar;
 mod state;
 
@@ -44,6 +45,12 @@ pub fn run() {
             commands::settings_download_model,
             commands::settings_cancel_model_download,
             commands::storage_rebuild_index,
+            commands::search_query,
+            commands::search_get_facets,
+            commands::settings_get_retrieval_config,
+            commands::settings_update_retrieval_config,
+            commands::os_open_document,
+            commands::os_reveal_path,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

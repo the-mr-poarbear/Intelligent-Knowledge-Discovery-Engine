@@ -83,10 +83,17 @@ def test_sidecar_stdio_roundtrip(tmp_path: Path) -> None:
         assert ping_resp["result"]["memory_mb"] >= 0
 
         # 5. Unknown method returns METHOD_NOT_FOUND
-        _send(proc, {"jsonrpc": "2.0", "id": 4, "method": "search.query"})
+        _send(proc, {"jsonrpc": "2.0", "id": 4, "method": "does.not_exist"})
         unk_resp = _recv(proc)
         assert unk_resp["id"] == 4
         assert unk_resp["error"]["code"] == -32601
+
+        # 5b. Live search.query works over stdio IPC
+        _send(proc, {"jsonrpc": "2.0", "id": 40, "method": "search.query", "params": {"query": "hello", "mode": "keyword"}})
+        sr_resp = _recv(proc)
+        assert sr_resp["id"] == 40
+        assert sr_resp["result"]["mode"] == "keyword"
+        assert sr_resp["result"]["results"] == []
 
         # 6. Graceful shutdown exits with code 0
         _send(proc, {"jsonrpc": "2.0", "id": 5, "method": "system.shutdown"})

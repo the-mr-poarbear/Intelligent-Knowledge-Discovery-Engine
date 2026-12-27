@@ -43,6 +43,36 @@ def test_pdf_parser_rejects_corrupt_file(tmp_path: Path) -> None:
     assert exc_info.value.code == "PDF_OPEN_FAILED"
 
 
+def test_pdf_parser_strips_scanner_watermarks_and_repeated_footers(tmp_path: Path) -> None:
+    # 1. Scanned PDF containing only "CamScanner" watermarks yields 0 segments (empty_text)
+    cam_only = tmp_path / "scanned_cam.pdf"
+    doc = fitz.open()
+    for i in range(4):
+        p = doc.new_page()
+        p.insert_text((72, 780), "CamScanner")
+        p.insert_text((300, 800), str(i + 1))
+    doc.save(str(cam_only))
+    doc.close()
+
+    parser = build_default_parser_registry().get_for_path(cam_only)
+    assert list(parser.iter_segments(cam_only)) == []
+
+    # 2. Real PDF with a repeated short footer keeps real body text without the footer
+    real_pdf = tmp_path / "with_footer.pdf"
+    doc2 = fitz.open()
+    for i in range(4):
+        p = doc2.new_page()
+        p.insert_text((72, 100), f"Real technical content on page {i + 1} about retrieval.")
+        p.insert_text((72, 780), "Confidential Draft Header")
+    doc2.save(str(real_pdf))
+    doc2.close()
+
+    segs = list(parser.iter_segments(real_pdf))
+    assert len(segs) == 4
+    assert all("Real technical content" in s.text for s in segs)
+    assert all("Confidential Draft Header" not in s.text for s in segs)
+
+
 def test_docx_parser_extracts_headings_paragraphs_and_tables(tmp_path: Path) -> None:
     docx_path = tmp_path / "notes.docx"
     doc = Document()

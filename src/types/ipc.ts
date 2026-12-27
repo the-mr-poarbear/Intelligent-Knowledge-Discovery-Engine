@@ -179,3 +179,103 @@ export interface EngineEventPayload {
 }
 
 export type NavSection = "overview" | "indexing" | "search" | "settings";
+
+export type SearchMode = "hybrid" | "dense" | "keyword";
+
+export interface SourceLocation {
+  type: string;
+  page?: number;
+  heading_path?: string[];
+  line_start?: number;
+  line_end?: number;
+  para_start?: number;
+  para_end?: number;
+  char_start?: number;
+  char_end?: number;
+}
+
+export interface SearchFilters {
+  folder_ids?: string[];
+  file_exts?: string[];
+  modified_after_ts?: number | null;
+  modified_before_ts?: number | null;
+}
+
+export interface SearchResultItem {
+  chunk_id: string;
+  document_id: string;
+  folder_id: string;
+  filename: string;
+  title: string | null;
+  path: string;
+  file_ext: string;
+  chunk_index: number;
+  snippet: string;
+  text: string;
+  score: number;
+  rank: number;
+  location: SourceLocation;
+  metadata: Record<string, unknown>;
+  modified_at: string;
+  breakdown: Record<string, { rank?: number; score?: number; rrf?: number; logit?: number }>;
+}
+
+export interface SearchResponse {
+  query_id: string;
+  query: string;
+  mode: SearchMode;
+  reranked: boolean;
+  results: SearchResultItem[];
+  total_candidates: number;
+  latency_ms: {
+    embed: number;
+    dense: number;
+    keyword: number;
+    fusion: number;
+    rerank: number;
+    format: number;
+    total: number;
+  };
+  warnings: string[];
+}
+
+export interface SearchFacets {
+  folders: Array<{ folder_id: string; display_name: string; path: string; doc_count: number }>;
+  file_exts: Array<{ file_ext: string; count: number }>;
+  min_modified_ts: number | null;
+  max_modified_ts: number | null;
+  reranker_available: boolean;
+  reranker_name: string;
+  embedder_available: boolean;
+}
+
+export interface DocumentPreview {
+  document: {
+    document_id: string;
+    filename: string;
+    path: string;
+    file_ext: string;
+    title: string | null;
+    page_count: number | null;
+    chunk_count: number;
+    mtime_ns: number;
+  };
+  chunks: Array<{
+    chunk_id: string;
+    chunk_index: number;
+    text: string;
+    token_count: number;
+    char_count: number;
+    location: SourceLocation;
+    metadata: Record<string, unknown>;
+  }>;
+}
+
+export interface RetrievalConfig {
+  default_mode: SearchMode;
+  rrf_k: number;
+  dense_weight: number;
+  keyword_weight: number;
+  use_reranker: boolean;
+  candidate_multiplier: number;
+}

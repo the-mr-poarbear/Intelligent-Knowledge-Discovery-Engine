@@ -135,7 +135,7 @@ export default function App() {
               onDataChanged={() => void refreshAll()}
             />
           )}
-          {active === "search" && <SearchView />}
+          {active === "search" && <SearchView isTauri={isTauri} />}
           {active === "settings" && (
             <SettingsView
               overview={overview}
