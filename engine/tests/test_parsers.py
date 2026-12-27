@@ -72,6 +72,20 @@ def test_pdf_parser_strips_scanner_watermarks_and_repeated_footers(tmp_path: Pat
     assert all("Real technical content" in s.text for s in segs)
     assert all("Confidential Draft Header" not in s.text for s in segs)
 
+    # 3. Digit-normalized textbook footer (changing page numbers like 10.56, 10.57) is stripped too
+    book_pdf = tmp_path / "textbook.pdf"
+    doc3 = fitz.open()
+    for i in range(4):
+        p = doc3.new_page()
+        p.insert_text((72, 100), f"Database indexing strategy explained in section {i + 1}.")
+        p.insert_text((72, 780), f"Database System Concepts - 7th Edition 10.{50 + i} Author")
+    doc3.save(str(book_pdf))
+    doc3.close()
+
+    segs3 = list(parser.iter_segments(book_pdf))
+    assert len(segs3) == 4
+    assert all("Database System Concepts" not in s.text for s in segs3)
+
 
 def test_docx_parser_extracts_headings_paragraphs_and_tables(tmp_path: Path) -> None:
     docx_path = tmp_path / "notes.docx"

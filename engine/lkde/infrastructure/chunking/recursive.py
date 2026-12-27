@@ -28,8 +28,8 @@ class RecursiveStructureChunker:
         self,
         segments: Iterable[ParsedSegment],
         *,
-        chunk_size: int = 1000,
-        chunk_overlap: int = 180,
+        chunk_size: int = 600,
+        chunk_overlap: int = 120,
     ) -> Iterator[ChunkDraft]:
         target = max(100, int(chunk_size))
         overlap = max(0, min(int(chunk_overlap), target // 2))

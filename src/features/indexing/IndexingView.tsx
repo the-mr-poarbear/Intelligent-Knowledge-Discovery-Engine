@@ -7,14 +7,22 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Square,
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DocumentChunksModal } from "@/features/indexing/DocumentChunksModal";
+import { DocumentRowMenu } from "@/features/indexing/DocumentRowMenu";
 import { ipc } from "@/lib/ipc";
-import type { FailedDocument, IndexingProgress, TrackedFolder } from "@/types/ipc";
+import type {
+  FailedDocument,
+  IndexedDocumentItem,
+  IndexingProgress,
+  TrackedFolder,
+} from "@/types/ipc";
 
 interface IndexingViewProps {
   isTauri: boolean;
@@ -34,17 +42,48 @@ export function IndexingView({
   onOpenSettings,
   onDataChanged,
 }: IndexingViewProps) {
+  const [tab, setTab] = useState<"manage" | "files">("manage");
   const [folders, setFolders] = useState<TrackedFolder[]>([]);
   const [supportedExts, setSupportedExts] = useState<string[]>(DEFAULT_EXTS);
   const [failed, setFailed] = useState<FailedDocument[]>([]);
   const [failedTotal, setFailedTotal] = useState(0);
   const [selectedExts, setSelectedExts] = useState<string[]>([".pdf", ".docx", ".md", ".txt"]);
   const [excludeText, setExcludeText] = useState(DEFAULT_EXCLUDES);
-  const [chunkSize, setChunkSize] = useState(1000);
-  const [chunkOverlap, setChunkOverlap] = useState(180);
+  const [chunkSize, setChunkSize] = useState(600);
+  const [chunkOverlap, setChunkOverlap] = useState(120);
   const [maxFileMb, setMaxFileMb] = useState(100);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [allDocs, setAllDocs] = useState<IndexedDocumentItem[]>([]);
+  const [allDocsTotal, setAllDocsTotal] = useState(0);
+  const [docSearch, setDocSearch] = useState("");
+  const [docStatusFilter, setDocStatusFilter] = useState("all");
+  const [docFolderFilter, setDocFolderFilter] = useState("");
+  const [chunksDoc, setChunksDoc] = useState<IndexedDocumentItem | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  const loadDocuments = useCallback(async () => {
+    if (!isTauri) return;
+    try {
+      const res = await ipc.listDocuments({
+        folderId: docFolderFilter || undefined,
+        status: docStatusFilter === "all" ? undefined : docStatusFilter,
+        search: docSearch.trim() || undefined,
+        limit: 300,
+      });
+      setAllDocs(res.items);
+      setAllDocsTotal(res.total);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [isTauri, docFolderFilter, docStatusFilter, docSearch]);
+
+  useEffect(() => {
+    if (tab === "files") {
+      void loadDocuments();
+    }
+  }, [tab, loadDocuments, progress?.status]);
 
   const loadData = useCallback(async () => {
     if (!isTauri) return;
@@ -163,6 +202,30 @@ export function IndexingView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
+            <button
+              type="button"
+              onClick={() => setTab("manage")}
+              className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                tab === "manage"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Folders &amp; Jobs
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("files")}
+              className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                tab === "files"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Indexed Files
+            </button>
+          </div>
           {!isActive ? (
             <>
               <Button
@@ -248,6 +311,180 @@ export function IndexingView({
         </div>
       )}
 
+      {actionNotice && (
+        <div className="rounded-lg border border-success/30 bg-success/10 px-4 py-2.5 text-xs text-foreground">
+          {actionNotice}
+        </div>
+      )}
+
+      {tab === "files" ? (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <CardTitle>Indexed Files ({allDocsTotal})</CardTitle>
+                <CardDescription>
+                  Every tracked file with its extraction status, chunk count, and embedding state.
+                </CardDescription>
+              </div>
+              <Button variant="outline" size="sm" disabled={!isTauri} onClick={() => void loadDocuments()}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
+                <Search className="h-3.5 w-3.5 text-muted-foreground" />
+                <input
+                  type="text"
+                  dir="auto"
+                  value={docSearch}
+                  onChange={(e) => setDocSearch(e.target.value)}
+                  placeholder="Filter by filename or path…"
+                  className="w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                />
+              </div>
+              <select
+                value={docStatusFilter}
+                onChange={(e) => setDocStatusFilter(e.target.value)}
+                className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              >
+                <option value="all">All statuses</option>
+                <option value="indexed">indexed</option>
+                <option value="empty_text">empty_text (no text)</option>
+                <option value="failed">failed</option>
+                <option value="pending">pending</option>
+                <option value="excluded">excluded</option>
+                <option value="deleted">deleted</option>
+              </select>
+              <select
+                value={docFolderFilter}
+                onChange={(e) => setDocFolderFilter(e.target.value)}
+                className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+              >
+                <option value="">All folders</option>
+                {folders.map((f) => (
+                  <option key={f.folder_id} value={f.folder_id}>
+                    {f.display_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {allDocs.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
+                No documents match the current filter.
+              </div>
+            ) : (
+              <div className="divide-y divide-border rounded-md border border-border">
+                {allDocs.map((doc) => (
+                  <div
+                    key={doc.document_id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-medium text-foreground" dir="auto">
+                          {doc.filename}
+                        </span>
+                        <Badge
+                          variant={
+                            doc.status === "indexed"
+                              ? "success"
+                              : doc.status === "failed"
+                                ? "destructive"
+                                : doc.status === "empty_text"
+                                  ? "warning"
+                                  : "neutral"
+                          }
+                        >
+                          {doc.status}
+                        </Badge>
+                        {doc.status === "indexed" && (
+                          <Badge variant={doc.embedding_profile ? "success" : "warning"}>
+                            {doc.embedding_profile ? "embedded" : "not embedded"}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground" title={doc.path}>
+                        {doc.path}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
+                        <span>{doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}</span>
+                        {doc.page_count !== null && <span>{doc.page_count} pages</span>}
+                        {doc.error_message && <span className="text-destructive">{doc.error_message}</span>}
+                      </div>
+                    </div>
+                    <DocumentRowMenu
+                      doc={doc}
+                      isBusy={isActive}
+                      onOpen={() => void ipc.openDocument(doc.path).catch((e) => setError(String(e)))}
+                      onReveal={() => void ipc.revealPath(doc.path).catch((e) => setError(String(e)))}
+                      onCopyPath={() => {
+                        void navigator.clipboard.writeText(doc.path).then(
+                          () => {
+                            setActionNotice(`Copied path: ${doc.filename}`);
+                            setTimeout(() => setActionNotice(null), 2000);
+                          },
+                          () => setError("Failed to copy path to clipboard."),
+                        );
+                      }}
+                      onViewChunks={() => setChunksDoc(doc)}
+                      onReindex={() => {
+                        setError(null);
+                        void ipc
+                          .reindexDocument(doc.document_id, false)
+                          .then(() => {
+                            setActionNotice(`Re-indexing ${doc.filename}…`);
+                            void loadDocuments();
+                            onDataChanged();
+                          })
+                          .catch((e) => setError(String(e)));
+                      }}
+                      onReembed={() => {
+                        setError(null);
+                        void ipc
+                          .reembedDocument(doc.document_id)
+                          .then(() => {
+                            setActionNotice(`Re-embedding ${doc.filename}…`);
+                            void loadDocuments();
+                            onDataChanged();
+                          })
+                          .catch((e) => setError(String(e)));
+                      }}
+                      onForceIndex={() => {
+                        setError(null);
+                        void ipc
+                          .reindexDocument(doc.document_id, true)
+                          .then(() => {
+                            setActionNotice(`Force-indexing ${doc.filename} (encoding check bypassed)…`);
+                            void loadDocuments();
+                            onDataChanged();
+                          })
+                          .catch((e) => setError(String(e)));
+                      }}
+                      onUnindex={() => {
+                        setError(null);
+                        void ipc
+                          .unindexDocument(doc.document_id)
+                          .then(() => {
+                            setActionNotice(`Unindexed ${doc.filename}. Future scans will keep it excluded.`);
+                            void loadDocuments();
+                            onDataChanged();
+                          })
+                          .catch((e) => setError(String(e)));
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+        <>
       {/* Progress card */}
       <Card>
         <CardHeader>
@@ -511,6 +748,12 @@ export function IndexingView({
           )}
         </CardContent>
       </Card>
+        </>
+      )}
+
+      {chunksDoc && (
+        <DocumentChunksModal doc={chunksDoc} onClose={() => setChunksDoc(null)} />
+      )}
     </div>
   );
 }

@@ -51,6 +51,7 @@ class _WorkItem:
     discovered: DiscoveredFile | None
     content_hash: str | None
     action: str  # 'index' | 'reindex' | 'retry'
+    skip_encoding_check: bool = False
 
 
 class IndexingOrchestrator:
@@ -298,6 +299,171 @@ class IndexingOrchestrator:
 
         self._emit_state(job_id, str(JobStatus.RUNNING), f"Rebuilding vector index for {len(docs)} document(s).")
         return {"job_id": job_id, "status": str(JobStatus.RUNNING), "total": len(docs)}
+
+    def reindex_document(
+        self, document_id: str, *, force_skip_encoding_check: bool = False
+    ) -> dict[str, Any]:
+        """Re-parse, re-chunk, and re-embed a single document (bypasses hash & USER_EXCLUDED)."""
+        doc = self._documents.get_by_id(document_id)
+        if doc is None:
+            raise EngineError(ErrorCode.DOCUMENT_NOT_FOUND, f"Document not found: {document_id}")
+        folder = self._folders.get_folder(doc.folder_id)
+        if folder is None:
+            raise EngineError(ErrorCode.VALIDATION_ERROR, "Parent tracked folder not found.")
+        path = Path(doc.path)
+        if not path.is_file():
+            raise EngineError(ErrorCode.DOCUMENT_NOT_FOUND, f"File missing on disk: {doc.path}")
+
+        with self._lock:
+            if self._is_active_locked():
+                raise EngineError(
+                    ErrorCode.JOB_CONFLICT,
+                    "An indexing job is already running.",
+                    {"job_id": self._active_job_id},
+                )
+            st = path.stat()
+            disc = DiscoveredFile(
+                path=str(path.resolve()),
+                path_key=str(path.resolve()).lower(),
+                file_ext=path.suffix.lower(),
+                file_size=int(st.st_size),
+                mtime_ns=int(st.st_mtime_ns),
+                os_file_id=None,
+            )
+            file_hash = compute_sha256(path)
+            work_item = _WorkItem(
+                folder=folder,
+                document=doc,
+                discovered=disc,
+                content_hash=file_hash,
+                action="force_reindex" if force_skip_encoding_check else "reindex",
+                skip_encoding_check=force_skip_encoding_check,
+            )
+            job_id = self._jobs.create_job(
+                job_type=str(JobType.INCREMENTAL),
+                folder_id=folder.folder_id,
+                total_items=1,
+                options={"document_id": document_id, "force_skip_encoding_check": force_skip_encoding_check},
+            )
+            self._active_job_id = job_id
+            self._status = str(JobStatus.RUNNING)
+            self._pause_event.set()
+            self._cancel_event.clear()
+            self._snapshot = {
+                "job_id": job_id,
+                "job_type": "single_file",
+                "status": str(JobStatus.RUNNING),
+                "processed": 0,
+                "total": 1,
+                "succeeded": 0,
+                "failed": 0,
+                "skipped": 0,
+                "current_file": disc.path,
+                "current_stage": "parsing",
+                "docs_per_min": 0.0,
+            }
+            thread = threading.Thread(
+                target=self._execute_work_items,
+                args=(job_id, [work_item], 0, time.monotonic()),
+                name=f"lkde-single-{job_id[:8]}",
+                daemon=True,
+            )
+            self._worker = thread
+            thread.start()
+
+        self._emit_state(job_id, str(JobStatus.RUNNING), f"Re-indexing {doc.filename}...")
+        return {"job_id": job_id, "status": str(JobStatus.RUNNING), "document_id": document_id}
+
+    def reembed_document(self, document_id: str) -> dict[str, Any]:
+        """Re-embed a single document's active SQLite chunks into Qdrant without re-parsing."""
+        if self._embedder is None or self._vectors is None:
+            raise EngineError(ErrorCode.STORAGE_ERROR, "Vector store or embedding provider is not configured.")
+        if not self._embedder.is_available():
+            raise EngineError(
+                ErrorCode.MODEL_UNAVAILABLE,
+                f"Embedding model '{self._embedder.model_id}' is not cached locally yet.",
+            )
+        doc = self._documents.get_by_id(document_id)
+        if doc is None or doc.deleted_at is not None:
+            raise EngineError(ErrorCode.DOCUMENT_NOT_FOUND, f"Document not found: {document_id}")
+        chunk_rows = self._documents.list_active_chunks_for_document(document_id)
+        if not chunk_rows:
+            raise EngineError(
+                ErrorCode.VALIDATION_ERROR,
+                "Document has no active chunks to embed. Try Re-index file instead.",
+            )
+
+        with self._lock:
+            if self._is_active_locked():
+                raise EngineError(
+                    ErrorCode.JOB_CONFLICT,
+                    "An indexing job is already running.",
+                    {"job_id": self._active_job_id},
+                )
+            job_id = self._jobs.create_job(
+                job_type=str(JobType.REBUILD_VECTORS),
+                total_items=1,
+                options={"document_id": document_id},
+            )
+            self._active_job_id = job_id
+            self._status = str(JobStatus.RUNNING)
+            self._pause_event.set()
+            self._cancel_event.clear()
+            self._snapshot = {
+                "job_id": job_id,
+                "job_type": "reembed_single",
+                "status": str(JobStatus.RUNNING),
+                "processed": 0,
+                "total": 1,
+                "succeeded": 0,
+                "failed": 0,
+                "skipped": 0,
+                "current_file": doc.path,
+                "current_stage": "embedding",
+                "docs_per_min": 0.0,
+            }
+            thread = threading.Thread(
+                target=self._run_rebuild_vectors_job,
+                args=(job_id, [doc]),
+                name=f"lkde-reembed-{job_id[:8]}",
+                daemon=True,
+            )
+            self._worker = thread
+            thread.start()
+
+        self._emit_state(job_id, str(JobStatus.RUNNING), f"Re-embedding {doc.filename}...")
+        return {"job_id": job_id, "status": str(JobStatus.RUNNING), "document_id": document_id}
+
+    def unindex_document(self, document_id: str) -> dict[str, Any]:
+        """Remove a document's chunks/FTS/vectors and mark USER_EXCLUDED so scans keep it ignored."""
+        with self._lock:
+            if self._is_active_locked():
+                raise EngineError(
+                    ErrorCode.JOB_CONFLICT,
+                    "Cannot unindex a document while an indexing job is running.",
+                )
+        doc = self._documents.get_by_id(document_id)
+        if doc is None:
+            raise EngineError(ErrorCode.DOCUMENT_NOT_FOUND, f"Document not found: {document_id}")
+        self._documents.mark_status(
+            document_id,
+            str(DocumentStatus.EXCLUDED),
+            error_code="USER_EXCLUDED",
+            error_message="Manually unindexed by user.",
+            clear_chunks=True,
+        )
+        self._documents.set_embedding_profile(document_id, None)
+        col = self._active_collection()
+        if col and self._vectors is not None:
+            self._vectors.delete_document(col, document_id)
+        self._events.record(
+            event_type="excluded",
+            document_id=document_id,
+            folder_id=doc.folder_id,
+            path=doc.path,
+            dedup_key=f"user_excluded:{doc.path_key}",
+        )
+        return {"unindexed": True, "document_id": document_id}
 
     def _active_collection(self) -> str | None:
         if self._embedder is None or self._vectors is None:
@@ -601,6 +767,14 @@ class IndexingOrchestrator:
 
             existing = by_path_key.get(item.path_key)
             if existing is not None and existing.deleted_at is None:
+                # Respect manual user exclusions during normal/full folder scans.
+                if (
+                    existing.status == str(DocumentStatus.EXCLUDED)
+                    and existing.error_code == "USER_EXCLUDED"
+                ):
+                    skipped += 1
+                    continue
+
                 needs_hash = (
                     force_hash
                     or existing.content_hash is None
@@ -802,7 +976,12 @@ class IndexingOrchestrator:
 
             try:
                 parser = self._parsers.get_for_path(Path(disc.path))
-                segments = list(parser.iter_segments(Path(disc.path)))
+                if item.skip_encoding_check and parser.name == "pymupdf":
+                    segments = list(
+                        parser.iter_segments(Path(disc.path), skip_encoding_check=True)  # type: ignore[call-arg]
+                    )
+                else:
+                    segments = list(parser.iter_segments(Path(disc.path)))
 
                 self._update_snapshot(current_stage="chunking")
                 chunks = list(

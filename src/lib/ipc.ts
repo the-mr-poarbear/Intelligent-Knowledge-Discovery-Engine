@@ -7,6 +7,7 @@ import type {
   FailedDocument,
   FolderOptions,
   HostEngineStatus,
+  IndexedDocumentItem,
   IndexingProgress,
   ModelPreset,
   ModelStatus,
@@ -77,8 +78,26 @@ export const ipc = {
     ),
 
   // Phase 2: Documents & Activity
+  listDocuments: (params?: {
+    folderId?: string;
+    status?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => invoke<{ total: number; items: IndexedDocumentItem[] }>("documents_list", params ?? {}),
   listActivity: (limit = 30, offset = 0) =>
     invoke<{ items: ActivityEvent[] }>("documents_list_activity", { limit, offset }),
+  reindexDocument: (documentId: string, forceSkipEncodingCheck = false) =>
+    invoke<{ job_id: string; status: string; document_id: string }>("documents_reindex", {
+      documentId,
+      forceSkipEncodingCheck,
+    }),
+  reembedDocument: (documentId: string) =>
+    invoke<{ job_id: string; status: string; document_id: string }>("documents_reembed", {
+      documentId,
+    }),
+  unindexDocument: (documentId: string) =>
+    invoke<{ unindexed: boolean; document_id: string }>("documents_unindex", { documentId }),
 
   // Phase 3: Model Management & Vector Storage
   listModelPresets: () =>

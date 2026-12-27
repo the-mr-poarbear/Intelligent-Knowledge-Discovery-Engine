@@ -238,6 +238,35 @@ pub async fn indexing_retry_failed(
 // --- Phase 2: Documents & Activity ---
 
 #[tauri::command]
+pub async fn documents_list(
+    state: State<'_, AppState>,
+    folder_id: Option<String>,
+    status: Option<String>,
+    search: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Value, String> {
+    let mut params = json!({
+        "limit": limit.unwrap_or(200),
+        "offset": offset.unwrap_or(0),
+    });
+    if let Some(v) = folder_id {
+        params["folder_id"] = json!(v);
+    }
+    if let Some(v) = status {
+        params["status"] = json!(v);
+    }
+    if let Some(v) = search {
+        params["search"] = json!(v);
+    }
+    state
+        .sidecar
+        .call("documents.list", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn documents_list_activity(
     state: State<'_, AppState>,
     limit: Option<u32>,
@@ -270,6 +299,49 @@ pub async fn documents_get_preview(
     state
         .sidecar
         .call("documents.get_preview", params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn documents_reindex(
+    state: State<'_, AppState>,
+    document_id: String,
+    force_skip_encoding_check: Option<bool>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "documents.reindex",
+            json!({
+                "document_id": document_id,
+                "force_skip_encoding_check": force_skip_encoding_check.unwrap_or(false),
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn documents_reembed(
+    state: State<'_, AppState>,
+    document_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("documents.reembed", json!({ "document_id": document_id }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn documents_unindex(
+    state: State<'_, AppState>,
+    document_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("documents.unindex", json!({ "document_id": document_id }))
         .await
         .map_err(|e| e.to_string())
 }

@@ -96,6 +96,13 @@ def test_full_lifecycle_hash_rename_update_delete_exclude_and_retry(tmp_path: Pa
         assert by_name["broken.pdf"].status == str(DocumentStatus.FAILED)
         assert "~$temp.docx" not in by_name
 
+        # Aggregate stats separate indexed (with text) from empty_text (image-only PDFs)
+        stats = docs.get_aggregate_stats()
+        assert stats["indexed_documents"] == 3
+        assert stats["empty_text_documents"] == 1
+        assert docs.list_documents(status="empty_text")["total"] == 1
+        assert docs.list_documents(search="notes")["total"] == 1
+
         # FTS5 finds normalized Persian word ('کتاب' even though file had Arabic 'كتاب')
         with db.read() as conn:
             hits = conn.execute(
@@ -195,6 +202,25 @@ def test_full_lifecycle_hash_rename_update_delete_exclude_and_retry(tmp_path: Pa
         assert docs.get_by_id(updated_txt.document_id).status == str(DocumentStatus.PENDING)
         assert jobs.get_latest_job()["job_id"] == stuck_job
         assert jobs.get_latest_job()["status"] == str(JobStatus.INTERRUPTED)
+
+        # 9. Manual unindex sets USER_EXCLUDED and survives subsequent full_scan; explicit reindex restores it
+        indexer.reindex_document(updated_txt.document_id)
+        _wait_job(indexer)
+        assert docs.get_by_id(updated_txt.document_id).status == str(DocumentStatus.INDEXED)
+
+        indexer.unindex_document(updated_txt.document_id)
+        unindexed = docs.get_by_id(updated_txt.document_id)
+        assert unindexed.status == str(DocumentStatus.EXCLUDED)
+        assert unindexed.error_code == "USER_EXCLUDED"
+        assert unindexed.chunk_count == 0
+
+        indexer.start(job_type=JobType.FULL_SCAN)
+        _wait_job(indexer)
+        assert docs.get_by_id(updated_txt.document_id).status == str(DocumentStatus.EXCLUDED)
+
+        indexer.reindex_document(updated_txt.document_id)
+        _wait_job(indexer)
+        assert docs.get_by_id(updated_txt.document_id).status == str(DocumentStatus.INDEXED)
     finally:
         indexer.shutdown()
         db.close()

@@ -119,8 +119,8 @@ class ModelStatus:
 class FolderOptions:
     max_file_size_mb: int = 100
     follow_symlinks: bool = False
-    chunk_size: int = 1000
-    chunk_overlap: int = 180
+    chunk_size: int = 600
+    chunk_overlap: int = 120
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> FolderOptions:
@@ -129,8 +129,8 @@ class FolderOptions:
         return cls(
             max_file_size_mb=max(1, min(int(raw.get("max_file_size_mb", 100)), 2048)),
             follow_symlinks=bool(raw.get("follow_symlinks", False)),
-            chunk_size=max(200, min(int(raw.get("chunk_size", 1000)), 8000)),
-            chunk_overlap=max(0, min(int(raw.get("chunk_overlap", 180)), 2000)),
+            chunk_size=max(200, min(int(raw.get("chunk_size", 600)), 8000)),
+            chunk_overlap=max(0, min(int(raw.get("chunk_overlap", 120)), 2000)),
         )
 
     def to_dict(self) -> dict[str, Any]:

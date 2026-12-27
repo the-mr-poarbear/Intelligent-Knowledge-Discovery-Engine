@@ -98,7 +98,11 @@ export function OverviewView({
               value={overview ? String(overview.stats.indexed_documents) : "—"}
               hint={
                 overview
-                  ? `${overview.stats.tracked_folders} tracked folder${overview.stats.tracked_folders === 1 ? "" : "s"}`
+                  ? `${overview.stats.tracked_folders} folder${overview.stats.tracked_folders === 1 ? "" : "s"}${
+                      (overview.stats.empty_text_documents ?? 0) > 0
+                        ? ` · ${overview.stats.empty_text_documents} empty/scanned`
+                        : ""
+                    }`
                   : "Waiting for engine"
               }
               icon={<FileText className="h-4 w-4 text-muted-foreground" />}

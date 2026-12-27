@@ -64,11 +64,31 @@ export interface ModelLoadProgress {
 export interface OverviewStats {
   tracked_folders: number;
   indexed_documents: number;
+  empty_text_documents?: number;
   embedded_documents?: number;
   total_chunks: number;
   failed_documents: number;
   pending_changes: number;
   last_sync_at: string | null;
+}
+
+export interface IndexedDocumentItem {
+  document_id: string;
+  folder_id: string;
+  path: string;
+  filename: string;
+  file_ext: string;
+  file_size: number;
+  title: string | null;
+  page_count: number | null;
+  status: string;
+  chunk_count: number;
+  parser_name: string | null;
+  embedding_profile: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  indexed_at: string | null;
+  updated_at: string;
 }
 
 export interface ActivityEvent {

@@ -627,13 +627,55 @@ class DocumentRepository:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def list_documents(
+        self,
+        *,
+        folder_id: str | None = None,
+        status: str | None = None,
+        search: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        where: list[str] = []
+        params: list[Any] = []
+        if folder_id:
+            where.append("folder_id = ?")
+            params.append(folder_id)
+        if status and status != "all":
+            where.append("status = ?")
+            params.append(status)
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            where.append("(filename LIKE ? OR path LIKE ?)")
+            params.extend((like, like))
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        with self._db.read() as conn:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM documents {where_sql}",
+                tuple(params),
+            ).fetchone()
+            rows = conn.execute(
+                f"""
+                SELECT * FROM documents
+                {where_sql}
+                ORDER BY updated_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                tuple([*params, max(1, min(limit, 500)), max(0, offset)]),
+            ).fetchall()
+            return {
+                "total": int(total_row["cnt"]) if total_row else 0,
+                "items": [_row_to_document(r).to_dict() for r in rows],
+            }
+
     def get_aggregate_stats(self) -> dict[str, Any]:
         with self._db.read() as conn:
             row = conn.execute(
                 """
                 SELECT
                     (SELECT COUNT(*) FROM tracked_folders) AS tracked_folders,
-                    COUNT(CASE WHEN status IN ('indexed','empty_text') AND deleted_at IS NULL THEN 1 END) AS indexed_documents,
+                    COUNT(CASE WHEN status = 'indexed' AND deleted_at IS NULL THEN 1 END) AS indexed_documents,
+                    COUNT(CASE WHEN status = 'empty_text' AND deleted_at IS NULL THEN 1 END) AS empty_text_documents,
                     COUNT(CASE WHEN status = 'indexed' AND deleted_at IS NULL AND embedding_profile IS NOT NULL THEN 1 END) AS embedded_documents,
                     COALESCE(SUM(CASE WHEN status = 'indexed' AND deleted_at IS NULL THEN chunk_count ELSE 0 END), 0) AS total_chunks,
                     COUNT(CASE WHEN status = 'failed' AND deleted_at IS NULL THEN 1 END) AS failed_documents,
@@ -645,6 +687,7 @@ class DocumentRepository:
             return {
                 "tracked_folders": int(row["tracked_folders"]) if row else 0,
                 "indexed_documents": int(row["indexed_documents"]) if row else 0,
+                "empty_text_documents": int(row["empty_text_documents"]) if row else 0,
                 "embedded_documents": int(row["embedded_documents"]) if row else 0,
                 "total_chunks": int(row["total_chunks"]) if row else 0,
                 "failed_documents": int(row["failed_documents"]) if row else 0,

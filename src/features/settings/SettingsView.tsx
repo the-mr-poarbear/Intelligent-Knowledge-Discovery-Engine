@@ -346,6 +346,12 @@ export function SettingsView({
                     : "—"
                 }
               />
+              {(overview?.stats.empty_text_documents ?? 0) > 0 && (
+                <Row
+                  label="No extractable text"
+                  value={`${overview?.stats.empty_text_documents} image-only PDF(s)`}
+                />
+              )}
               <Row label="Logs" value={overview?.paths.log_path ?? "—"} mono />
               <Row
                 label="Total disk usage"

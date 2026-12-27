@@ -120,8 +120,12 @@ class EngineService:
         server.register("indexing.retry_failed", self.indexing_retry_failed)
 
         # Documents & activity (Phase 2)
+        server.register("documents.list", self.documents_list)
         server.register("documents.list_activity", self.documents_list_activity)
         server.register("documents.get_preview", self.documents_get_preview)
+        server.register("documents.reindex", self.documents_reindex)
+        server.register("documents.reembed", self.documents_reembed)
+        server.register("documents.unindex", self.documents_unindex)
 
         # Search & retrieval settings (Phase 4)
         server.register("search.query", self.search_query)
@@ -646,6 +650,17 @@ class EngineService:
 
     # --- Documents & activity handlers ---
 
+    def documents_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._documents is not None
+        return self._documents.list_documents(
+            folder_id=params.get("folder_id") or None,
+            status=params.get("status") or None,
+            search=params.get("search") or None,
+            limit=max(1, min(int(params.get("limit", 200)), 500)),
+            offset=max(0, int(params.get("offset", 0))),
+        )
+
     def documents_list_activity(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_initialized()
         assert self._events is not None
@@ -662,11 +677,38 @@ class EngineService:
         preview = self._documents.get_preview(
             document_id,
             chunk_id=params.get("chunk_id"),
-            window=max(1, min(int(params.get("window", 6)), 30)),
+            window=max(1, min(int(params.get("window", 6)), 500)),
         )
         if preview is None:
             raise EngineError(ErrorCode.DOCUMENT_NOT_FOUND, f"Document not found: {document_id}")
         return preview
+
+    def documents_reindex(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._indexer is not None
+        document_id = params.get("document_id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'document_id' is required.")
+        force_skip = bool(params.get("force_skip_encoding_check", False))
+        return self._indexer.reindex_document(
+            document_id, force_skip_encoding_check=force_skip
+        )
+
+    def documents_reembed(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._indexer is not None
+        document_id = params.get("document_id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'document_id' is required.")
+        return self._indexer.reembed_document(document_id)
+
+    def documents_unindex(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._indexer is not None
+        document_id = params.get("document_id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'document_id' is required.")
+        return self._indexer.unindex_document(document_id)
 
     # --- Search & retrieval handlers (Phase 4) ---
 
