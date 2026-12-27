@@ -5,6 +5,12 @@ import type {
   ConsistencyReport,
   DocumentPreview,
   EngineEventPayload,
+  EvalDataset,
+  EvalMode,
+  EvalQueryResult,
+  EvalRelevanceMode,
+  EvalRun,
+  EvalQueryEntry,
   FailedDocument,
   FolderOptions,
   HostEngineStatus,
@@ -168,6 +174,44 @@ export const ipc = {
       "settings_update_reliability_config",
       { config },
     ),
+
+  // Phase 6: Evaluation & Benchmarks
+  evalListDatasets: () => invoke<{ datasets: EvalDataset[] }>("eval_list_datasets"),
+  evalCreateDataset: (name: string) =>
+    invoke<{ dataset: EvalDataset }>("eval_create_dataset", { name }),
+  evalDeleteDataset: (datasetId: string) =>
+    invoke<{ deleted: boolean; dataset_id: string }>("eval_delete_dataset", { datasetId }),
+  evalGetDataset: (datasetId: string) =>
+    invoke<{ dataset: EvalDataset; queries: EvalQueryEntry[] }>("eval_get_dataset", { datasetId }),
+  evalAddQuery: (params: {
+    datasetId: string;
+    queryText: string;
+    relevantDocRefs: Array<{ doc_ref: string; relevance: number }>;
+    queryId?: string;
+  }) => invoke<{ query: { dataset_id: string; query_id: string; query_text: string } }>("eval_add_query", params),
+  evalDeleteQuery: (datasetId: string, queryId: string) =>
+    invoke<{ deleted: boolean }>("eval_delete_query", { datasetId, queryId }),
+  evalDownloadMiracl: (params: { folderPath: string; maxQueries?: number; name?: string }) =>
+    invoke<{ started: boolean; folder_path: string; max_queries: number }>(
+      "eval_download_miracl",
+      params,
+    ),
+  evalCancelDownload: () => invoke<{ cancelling: boolean }>("eval_cancel_download"),
+  evalImportManifest: (folderPath: string, name?: string) =>
+    invoke<{ dataset: EvalDataset }>("eval_import_manifest", { folderPath, name }),
+  evalRunComparison: (params: {
+    datasetId: string;
+    modes?: EvalMode[];
+    k?: number;
+    relevanceMode?: EvalRelevanceMode;
+    shortChunkPenaltyEnabled?: boolean | null;
+    labelPrefix?: string;
+  }) => invoke<{ runs: EvalRun[] }>("eval_run_comparison", params),
+  evalListRuns: (datasetId?: string, limit = 50) =>
+    invoke<{ runs: EvalRun[] }>("eval_list_runs", { datasetId, limit }),
+  evalGetRun: (runId: string) =>
+    invoke<{ run: EvalRun; results: EvalQueryResult[] }>("eval_get_run", { runId }),
+  evalDeleteRun: (runId: string) => invoke<{ deleted: boolean }>("eval_delete_run", { runId }),
 
   onEngineEvent: (handler: (event: EngineEventPayload) => void): Promise<UnlistenFn> =>
     listen<EngineEventPayload>(ENGINE_EVENT_NAME, (evt) => handler(evt.payload)),

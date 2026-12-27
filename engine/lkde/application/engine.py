@@ -13,6 +13,7 @@ from typing import Any
 from lkde import PROTOCOL_VERSION, __version__
 from lkde.application.change_monitor import ChangeMonitorService
 from lkde.application.consistency import ConsistencyChecker
+from lkde.application.evaluation import EvaluationService
 from lkde.application.indexing import IndexingOrchestrator
 from lkde.application.search import RetrievalConfig, SearchService
 from lkde.domain.errors import EngineError, ErrorCode
@@ -41,6 +42,7 @@ from lkde.infrastructure.storage.qdrant.store import (
     collection_name_for_profile,
 )
 from lkde.infrastructure.storage.sqlite.connection import SqliteDatabase
+from lkde.infrastructure.storage.sqlite.eval_repository import EvaluationRepository
 from lkde.infrastructure.storage.sqlite.migrations import apply_migrations
 from lkde.infrastructure.storage.sqlite.repositories import (
     DEFAULT_EXTENSIONS,
@@ -100,6 +102,7 @@ class EngineService:
         self._consistency: ConsistencyChecker | None = None
         self._change_monitor: ChangeMonitorService | None = None
         self._watcher: WatchdogFolderMonitor | None = None
+        self._evaluation: EvaluationService | None = None
         self._reliability_config: dict[str, Any] = _normalize_reliability_config(None)
         self._download_thread: threading.Thread | None = None
         self._supported_extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
@@ -158,6 +161,21 @@ class EngineService:
         server.register("storage.verify_consistency", self.storage_verify_consistency)
         server.register("settings.get_reliability_config", self.settings_get_reliability_config)
         server.register("settings.update_reliability_config", self.settings_update_reliability_config)
+
+        # Evaluation & benchmarks (Phase 6)
+        server.register("eval.list_datasets", self.eval_list_datasets)
+        server.register("eval.create_dataset", self.eval_create_dataset)
+        server.register("eval.delete_dataset", self.eval_delete_dataset)
+        server.register("eval.get_dataset", self.eval_get_dataset)
+        server.register("eval.add_query", self.eval_add_query)
+        server.register("eval.delete_query", self.eval_delete_query)
+        server.register("eval.download_miracl", self.eval_download_miracl)
+        server.register("eval.cancel_download", self.eval_cancel_download)
+        server.register("eval.import_manifest", self.eval_import_manifest)
+        server.register("eval.run_comparison", self.eval_run_comparison)
+        server.register("eval.list_runs", self.eval_list_runs)
+        server.register("eval.get_run", self.eval_get_run)
+        server.register("eval.delete_run", self.eval_delete_run)
 
     def _require_initialized(self) -> EnginePaths:
         if (
@@ -333,6 +351,15 @@ class EngineService:
         self._consistency = consistency
         self._change_monitor = change_monitor
         self._watcher = watcher
+        self._evaluation = EvaluationService(
+            db=db,
+            eval_repo=EvaluationRepository(db),
+            folders=folders,
+            search=search,
+            paths=paths,
+            notifier=self._notifier,
+            model_info_fn=self._model_status_dict,
+        )
         self._reliability_config = reliability_cfg
         self._supported_extensions = parser_registry.supported_extensions()
         self._initialized = True
@@ -382,7 +409,7 @@ class EngineService:
             "pid": get_pid(),
             "python_version": platform.python_version(),
             "platform": sys_platform_label(),
-            "phase": 5,
+            "phase": 6,
             "paths": paths.to_dict(),
             "supported_extensions": list(self._supported_extensions),
             "recovery": recovery,
@@ -391,7 +418,7 @@ class EngineService:
                 "embeddings": True,
                 "search": True,
                 "watcher": True,
-                "evaluation": False,
+                "evaluation": True,
                 "model_library": preset.backend,
             },
         }
@@ -578,7 +605,7 @@ class EngineService:
         return {
             "engine_state": self._state,
             "engine_version": __version__,
-            "phase": 5,
+            "phase": 6,
             "pid": get_pid(),
             "uptime_ms": int((time.monotonic() - self._started_at) * 1000),
             "memory_mb": get_process_rss_mb(),
@@ -957,6 +984,118 @@ class EngineService:
             "watcher_running": bool(self._watcher and self._watcher.is_running()),
         }
 
+    # --- Evaluation handlers (Phase 6) ---
+
+    def _require_eval(self) -> EvaluationService:
+        self._require_initialized()
+        assert self._evaluation is not None
+        return self._evaluation
+
+    def eval_list_datasets(self, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"datasets": self._require_eval().list_datasets()}
+
+    def eval_create_dataset(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = params.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'name' must be a non-empty string.")
+        return {"dataset": self._require_eval().create_custom_dataset(name)}
+
+    def eval_delete_dataset(self, params: dict[str, Any]) -> dict[str, Any]:
+        dataset_id = str(params.get("dataset_id", "")).strip()
+        if not dataset_id:
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'dataset_id' is required.")
+        return {"deleted": self._require_eval().delete_dataset(dataset_id), "dataset_id": dataset_id}
+
+    def eval_get_dataset(self, params: dict[str, Any]) -> dict[str, Any]:
+        dataset_id = str(params.get("dataset_id", "")).strip()
+        if not dataset_id:
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'dataset_id' is required.")
+        return self._require_eval().get_dataset_details(dataset_id)
+
+    def eval_add_query(self, params: dict[str, Any]) -> dict[str, Any]:
+        dataset_id = str(params.get("dataset_id", "")).strip()
+        query_text = str(params.get("query_text", "")).strip()
+        refs = params.get("relevant_doc_refs")
+        if not dataset_id or not query_text or not isinstance(refs, list):
+            raise EngineError(
+                ErrorCode.INVALID_PARAMS,
+                "Fields 'dataset_id', 'query_text', and 'relevant_doc_refs' (list) are required.",
+            )
+        return {
+            "query": self._require_eval().add_query(
+                dataset_id=dataset_id,
+                query_text=query_text,
+                relevant_doc_refs=refs,
+                query_id=params.get("query_id"),
+            )
+        }
+
+    def eval_delete_query(self, params: dict[str, Any]) -> dict[str, Any]:
+        dataset_id = str(params.get("dataset_id", "")).strip()
+        query_id = str(params.get("query_id", "")).strip()
+        if not dataset_id or not query_id:
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Fields 'dataset_id' and 'query_id' are required.")
+        return {"deleted": self._require_eval().delete_query(dataset_id, query_id)}
+
+    def eval_download_miracl(self, params: dict[str, Any]) -> dict[str, Any]:
+        folder_path = params.get("folder_path")
+        if not isinstance(folder_path, str) or not folder_path.strip():
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'folder_path' must be a non-empty string.")
+        return self._require_eval().start_miracl_download(
+            folder_path=folder_path,
+            max_queries=int(params.get("max_queries", 50)),
+            name=params.get("name"),
+        )
+
+    def eval_cancel_download(self, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"cancelling": self._require_eval().cancel_download()}
+
+    def eval_import_manifest(self, params: dict[str, Any]) -> dict[str, Any]:
+        folder_path = params.get("folder_path")
+        if not isinstance(folder_path, str) or not folder_path.strip():
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'folder_path' must be a non-empty string.")
+        return {
+            "dataset": self._require_eval().import_exported_folder(
+                folder_path, name=params.get("name")
+            )
+        }
+
+    def eval_run_comparison(self, params: dict[str, Any]) -> dict[str, Any]:
+        dataset_id = str(params.get("dataset_id", "")).strip()
+        if not dataset_id:
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'dataset_id' is required.")
+        runs = self._require_eval().run_comparison(
+            dataset_id=dataset_id,
+            modes=params.get("modes"),
+            k=int(params.get("k", 10)),
+            relevance_mode=str(params.get("relevance_mode", "strict")),
+            short_chunk_penalty_enabled=params.get("short_chunk_penalty_enabled"),
+            label_prefix=params.get("label_prefix"),
+        )
+        return {"runs": runs}
+
+    def eval_list_runs(self, params: dict[str, Any]) -> dict[str, Any]:
+        dataset_id = params.get("dataset_id")
+        limit = int(params.get("limit", 50))
+        return {
+            "runs": self._require_eval().list_runs(
+                dataset_id=str(dataset_id) if dataset_id else None,
+                limit=limit,
+            )
+        }
+
+    def eval_get_run(self, params: dict[str, Any]) -> dict[str, Any]:
+        run_id = str(params.get("run_id", "")).strip()
+        if not run_id:
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'run_id' is required.")
+        return self._require_eval().get_run_details(run_id)
+
+    def eval_delete_run(self, params: dict[str, Any]) -> dict[str, Any]:
+        run_id = str(params.get("run_id", "")).strip()
+        if not run_id:
+            raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'run_id' is required.")
+        return {"deleted": self._require_eval().delete_run(run_id)}
+
     def shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
         self._state = "stopping"
         logger.info("Engine shutdown requested")
@@ -974,6 +1113,7 @@ class EngineService:
             self._watcher = None
         self._change_monitor = None
         self._consistency = None
+        self._evaluation = None
         if self._indexer is not None:
             self._indexer.shutdown()
             self._indexer = None

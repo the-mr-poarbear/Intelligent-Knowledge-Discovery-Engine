@@ -62,6 +62,19 @@ pub fn run() {
             commands::storage_verify_consistency,
             commands::settings_get_reliability_config,
             commands::settings_update_reliability_config,
+            commands::eval_list_datasets,
+            commands::eval_create_dataset,
+            commands::eval_delete_dataset,
+            commands::eval_get_dataset,
+            commands::eval_add_query,
+            commands::eval_delete_query,
+            commands::eval_download_miracl,
+            commands::eval_cancel_download,
+            commands::eval_import_manifest,
+            commands::eval_run_comparison,
+            commands::eval_list_runs,
+            commands::eval_get_run,
+            commands::eval_delete_run,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

@@ -2,8 +2,9 @@ import { Activity, Cpu, Database, FileText, FlaskConical, HardDrive, RefreshCw }
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EvaluationPanel } from "@/features/overview/EvaluationPanel";
 import { formatBytes, formatUptime } from "@/lib/utils";
-import type { OverviewSnapshot, PingResult } from "@/types/ipc";
+import type { EvalDownloadProgress, OverviewSnapshot, PingResult } from "@/types/ipc";
 
 interface OverviewViewProps {
   overview: OverviewSnapshot | null;
@@ -12,6 +13,7 @@ interface OverviewViewProps {
   isTauri: boolean;
   activeTab: "summary" | "evaluation";
   onTabChange: (tab: "summary" | "evaluation") => void;
+  evalProgress: EvalDownloadProgress | null;
   onRefresh: () => void;
   onPing: () => void;
 }
@@ -23,6 +25,7 @@ export function OverviewView({
   isTauri,
   activeTab: tab,
   onTabChange: setTab,
+  evalProgress,
   onRefresh,
   onPing,
 }: OverviewViewProps) {
@@ -261,36 +264,11 @@ export function OverviewView({
           </Card>
         </>
       ) : (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between gap-2">
-              <CardTitle>Retrieval Evaluation</CardTitle>
-              <Badge variant="neutral">Scheduled for Phase 6</Badge>
-            </div>
-            <CardDescription>
-              Define test queries, label relevant documents, and compare BM25, dense BGE-M3, hybrid
-              RRF, and cross-encoder reranking pipelines.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {["Recall@K", "Precision@K", "MRR", "NDCG@K"].map((metric) => (
-                <div
-                  key={metric}
-                  className="rounded-md border border-border bg-muted/40 px-3.5 py-3"
-                >
-                  <div className="text-xs font-medium text-foreground">{metric}</div>
-                  <div className="mt-1 text-[11px] text-muted-foreground">No benchmark runs yet</div>
-                </div>
-              ))}
-            </div>
-            <div className="rounded-md border border-dashed border-border px-4 py-6 text-xs text-muted-foreground">
-              The evaluation runner will also be available headlessly via the Python CLI (
-              <code className="rounded bg-muted px-1 py-0.5">lkde-eval</code>) so benchmarks can
-              run reproducibly against any chunking or embedding configuration.
-            </div>
-          </CardContent>
-        </Card>
+        <EvaluationPanel
+          isTauri={isTauri}
+          evalProgress={evalProgress}
+          onDataChanged={onRefresh}
+        />
       )}
     </div>
   );

@@ -8,6 +8,7 @@ import { SearchView } from "@/features/search/SearchView";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { ipc, isTauriRuntime } from "@/lib/ipc";
 import type {
+  EvalDownloadProgress,
   HostEngineStatus,
   IndexingProgress,
   ModelLoadProgress,
@@ -24,6 +25,7 @@ export default function App() {
   const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
   const [indexingProgress, setIndexingProgress] = useState<IndexingProgress | null>(null);
   const [modelProgress, setModelProgress] = useState<ModelLoadProgress | null>(null);
+  const [evalProgress, setEvalProgress] = useState<EvalDownloadProgress | null>(null);
   const [pendingTotal, setPendingTotal] = useState(0);
   const [bannerBusy, setBannerBusy] = useState<"update" | "dismiss" | null>(null);
   const [lastPing, setLastPing] = useState<PingResult | null>(null);
@@ -114,6 +116,8 @@ export default function App() {
           ) {
             void refreshAll();
           }
+        } else if (evt.method === "eval.download_progress") {
+          setEvalProgress(evt.params as unknown as EvalDownloadProgress);
         }
       })
       .then((fn) => {
@@ -177,6 +181,7 @@ export default function App() {
               isTauri={isTauri}
               activeTab={overviewTab}
               onTabChange={setOverviewTab}
+              evalProgress={evalProgress}
               onRefresh={() => void refreshAll()}
               onPing={() => void handlePing()}
             />

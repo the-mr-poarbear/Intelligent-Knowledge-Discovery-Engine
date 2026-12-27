@@ -346,3 +346,93 @@ export interface ConsistencyReport {
   repaired_vectors: number;
   repaired_chunks: number;
 }
+
+// --- Phase 6: Evaluation & Benchmarks ---
+
+export type EvalMode = "keyword" | "dense" | "hybrid" | "hybrid_rerank";
+export type EvalRelevanceMode = "strict" | "discovery";
+
+export interface EvalDataset {
+  dataset_id: string;
+  name: string;
+  source: "miracl-fa" | "custom" | string;
+  folder_path: string | null;
+  folder_id: string | null;
+  query_count: number;
+  doc_count: number;
+  run_count: number;
+  metadata: {
+    split?: string;
+    format_counts?: Record<string, number>;
+    pdf_backend?: string;
+    manifest_path?: string;
+    [key: string]: unknown;
+  };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalQueryEntry {
+  query_id: string;
+  query_text: string;
+  positive_count: number;
+  related_count: number;
+  qrels: Array<{ doc_ref: string; relevance: number }>;
+}
+
+export interface EvalRun {
+  run_id: string;
+  dataset_id: string;
+  dataset_name: string;
+  label: string;
+  mode: EvalMode;
+  relevance_mode: EvalRelevanceMode;
+  k: number;
+  config: Record<string, unknown>;
+  metrics: {
+    recall_at_k: number;
+    precision_at_k: number;
+    mrr: number;
+    ndcg_at_k: number;
+    evaluated_queries: number;
+    skipped_queries: number;
+    missing_docs: number;
+    warnings?: string[];
+  };
+  perf: {
+    latency_p50_ms: number;
+    latency_p95_ms: number;
+    latency_avg_ms: number;
+    embed_avg_ms: number;
+    memory_mb: number;
+    sqlite_bytes: number;
+    qdrant_bytes: number;
+    indexing_docs_per_min: number | null;
+  };
+  created_at: string;
+}
+
+export interface EvalQueryResult {
+  query_id: string;
+  query_text: string;
+  recall: number;
+  precision: number;
+  rr: number;
+  ndcg: number;
+  latency_ms: number;
+  hits: Array<{ doc_ref: string; score: number; rel: number }>;
+}
+
+export interface EvalDownloadProgress {
+  state: string;
+  phase?: string;
+  percent?: number;
+  shard?: number;
+  total_shards?: number;
+  found_docs?: number;
+  total_docs?: number;
+  downloaded_bytes?: number;
+  format_counts?: Record<string, number>;
+  dataset?: EvalDataset;
+  message?: string;
+}

@@ -40,11 +40,12 @@ def test_initialize_creates_dirs_and_emits_status(tmp_path: Path) -> None:
         {"protocol_version": PROTOCOL_VERSION, "data_dir": str(tmp_path), "log_level": "DEBUG"}
     )
     assert init_res["protocol_version"] == PROTOCOL_VERSION
-    assert init_res["phase"] == 5
+    assert init_res["phase"] == 6
     assert init_res["capabilities"]["indexing"] is True
     assert init_res["capabilities"]["embeddings"] is True
     assert init_res["capabilities"]["search"] is True
     assert init_res["capabilities"]["watcher"] is True
+    assert init_res["capabilities"]["evaluation"] is True
     assert (tmp_path / "db" / "lkde.sqlite").is_file()
     assert (tmp_path / "db").is_dir()
     assert (tmp_path / "qdrant").is_dir()

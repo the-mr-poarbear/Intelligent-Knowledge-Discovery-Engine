@@ -40,13 +40,26 @@ def _win32_rss_mb() -> float:
         ]
 
     try:
-        psapi = ctypes.WinDLL("psapi", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        handle = kernel32.GetCurrentProcess()
+
         counters = PROCESS_MEMORY_COUNTERS()
         counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-        handle = kernel32.GetCurrentProcess()
-        ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
-        if not ok:
+
+        # Prefer K32GetProcessMemoryInfo (kernel32), fall back to psapi.GetProcessMemoryInfo.
+        get_info = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+        if get_info is None:
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            get_info = psapi.GetProcessMemoryInfo
+        get_info.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        get_info.restype = wintypes.BOOL
+
+        if not get_info(handle, ctypes.byref(counters), counters.cb):
             return 0.0
         return round(counters.WorkingSetSize / (1024 * 1024), 2)
     except Exception:

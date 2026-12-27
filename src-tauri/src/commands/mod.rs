@@ -562,3 +562,202 @@ pub async fn settings_update_reliability_config(
         .await
         .map_err(|e| e.to_string())
 }
+
+// --- Phase 6: Evaluation & Benchmarks ---
+
+#[tauri::command]
+pub async fn eval_list_datasets(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.list_datasets", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_create_dataset(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.create_dataset", json!({ "name": name }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_delete_dataset(
+    state: State<'_, AppState>,
+    dataset_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.delete_dataset", json!({ "dataset_id": dataset_id }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_get_dataset(
+    state: State<'_, AppState>,
+    dataset_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.get_dataset", json!({ "dataset_id": dataset_id }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_add_query(
+    state: State<'_, AppState>,
+    dataset_id: String,
+    query_text: String,
+    relevant_doc_refs: Value,
+    query_id: Option<String>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "eval.add_query",
+            json!({
+                "dataset_id": dataset_id,
+                "query_text": query_text,
+                "relevant_doc_refs": relevant_doc_refs,
+                "query_id": query_id,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_delete_query(
+    state: State<'_, AppState>,
+    dataset_id: String,
+    query_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "eval.delete_query",
+            json!({ "dataset_id": dataset_id, "query_id": query_id }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_download_miracl(
+    state: State<'_, AppState>,
+    folder_path: String,
+    max_queries: Option<u32>,
+    name: Option<String>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "eval.download_miracl",
+            json!({
+                "folder_path": folder_path,
+                "max_queries": max_queries.unwrap_or(50),
+                "name": name,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_cancel_download(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.cancel_download", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_import_manifest(
+    state: State<'_, AppState>,
+    folder_path: String,
+    name: Option<String>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "eval.import_manifest",
+            json!({ "folder_path": folder_path, "name": name }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_run_comparison(
+    state: State<'_, AppState>,
+    dataset_id: String,
+    modes: Option<Vec<String>>,
+    k: Option<u32>,
+    relevance_mode: Option<String>,
+    short_chunk_penalty_enabled: Option<bool>,
+    label_prefix: Option<String>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "eval.run_comparison",
+            json!({
+                "dataset_id": dataset_id,
+                "modes": modes,
+                "k": k.unwrap_or(10),
+                "relevance_mode": relevance_mode.unwrap_or_else(|| "strict".to_string()),
+                "short_chunk_penalty_enabled": short_chunk_penalty_enabled,
+                "label_prefix": label_prefix,
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_list_runs(
+    state: State<'_, AppState>,
+    dataset_id: Option<String>,
+    limit: Option<u32>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "eval.list_runs",
+            json!({ "dataset_id": dataset_id, "limit": limit.unwrap_or(50) }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_get_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.get_run", json!({ "run_id": run_id }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn eval_delete_run(
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("eval.delete_run", json!({ "run_id": run_id }))
+        .await
+        .map_err(|e| e.to_string())
+}

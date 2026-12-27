@@ -137,8 +137,69 @@ CREATE INDEX IF NOT EXISTS idx_events_unacked ON document_events(is_acknowledged
 CREATE INDEX IF NOT EXISTS idx_events_dedup   ON document_events(dedup_key, created_at DESC);
 """
 
+MIGRATION_V2_SQL = """
+CREATE TABLE IF NOT EXISTS eval_datasets (
+    dataset_id     TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    source         TEXT NOT NULL,
+    folder_path    TEXT,
+    folder_id      TEXT,
+    query_count    INTEGER NOT NULL DEFAULT 0,
+    doc_count      INTEGER NOT NULL DEFAULT 0,
+    metadata_json  TEXT NOT NULL DEFAULT '{}',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS eval_queries (
+    dataset_id     TEXT NOT NULL REFERENCES eval_datasets(dataset_id) ON DELETE CASCADE,
+    query_id       TEXT NOT NULL,
+    query_text     TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, query_id)
+);
+
+CREATE TABLE IF NOT EXISTS eval_qrels (
+    dataset_id     TEXT NOT NULL REFERENCES eval_datasets(dataset_id) ON DELETE CASCADE,
+    query_id       TEXT NOT NULL,
+    doc_ref        TEXT NOT NULL,
+    relevance      INTEGER NOT NULL,
+    PRIMARY KEY (dataset_id, query_id, doc_ref)
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_qrels_dataset ON eval_qrels(dataset_id, query_id);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+    run_id          TEXT PRIMARY KEY,
+    dataset_id      TEXT NOT NULL REFERENCES eval_datasets(dataset_id) ON DELETE CASCADE,
+    label           TEXT NOT NULL,
+    mode            TEXT NOT NULL,
+    relevance_mode  TEXT NOT NULL,
+    k               INTEGER NOT NULL DEFAULT 10,
+    config_json     TEXT NOT NULL DEFAULT '{}',
+    metrics_json    TEXT NOT NULL DEFAULT '{}',
+    perf_json       TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_runs_dataset ON eval_runs(dataset_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS eval_results (
+    run_id          TEXT NOT NULL REFERENCES eval_runs(run_id) ON DELETE CASCADE,
+    query_id        TEXT NOT NULL,
+    query_text      TEXT NOT NULL,
+    recall          REAL NOT NULL,
+    precision       REAL NOT NULL,
+    rr              REAL NOT NULL,
+    ndcg            REAL NOT NULL,
+    latency_ms      REAL NOT NULL,
+    hits_json       TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (run_id, query_id)
+);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_V1_SQL),
+    (2, MIGRATION_V2_SQL),
 )
 
 
