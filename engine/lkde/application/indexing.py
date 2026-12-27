@@ -248,6 +248,85 @@ class IndexingOrchestrator:
         self._emit_state(job_id, str(JobStatus.RUNNING), f"Retrying {len(docs)} failed document(s).")
         return {"job_id": job_id, "status": str(JobStatus.RUNNING), "retried": len(docs)}
 
+    def reindex_excluded(self) -> dict[str, Any]:
+        """Re-index all manually excluded (USER_EXCLUDED) documents that still exist on disk."""
+        with self._lock:
+            if self._is_active_locked():
+                raise EngineError(
+                    ErrorCode.JOB_CONFLICT,
+                    "An indexing job is already running.",
+                    {"job_id": self._active_job_id},
+                )
+            docs = self._documents.list_user_excluded()
+            if not docs:
+                return {"job_id": None, "status": "idle", "queued": 0}
+
+            work_items: list[_WorkItem] = []
+            for doc in docs:
+                folder = self._folders.get_folder(doc.folder_id)
+                path = Path(doc.path)
+                if folder is None or not path.is_file():
+                    continue
+                try:
+                    st = path.stat()
+                    disc = DiscoveredFile(
+                        path=str(path.resolve()),
+                        path_key=str(path.resolve()).lower(),
+                        file_ext=path.suffix.lower(),
+                        file_size=int(st.st_size),
+                        mtime_ns=int(st.st_mtime_ns),
+                        os_file_id=None,
+                    )
+                    file_hash = compute_sha256(path)
+                except OSError:
+                    continue
+                work_items.append(
+                    _WorkItem(
+                        folder=folder,
+                        document=doc,
+                        discovered=disc,
+                        content_hash=file_hash,
+                        action="reindex",
+                    )
+                )
+
+            if not work_items:
+                return {"job_id": None, "status": "idle", "queued": 0}
+
+            job_id = self._jobs.create_job(
+                job_type=str(JobType.INCREMENTAL),
+                total_items=len(work_items),
+                options={"source": "reindex_excluded"},
+            )
+            self._active_job_id = job_id
+            self._status = str(JobStatus.RUNNING)
+            self._pause_event.set()
+            self._cancel_event.clear()
+            self._snapshot = {
+                "job_id": job_id,
+                "job_type": "reindex_excluded",
+                "status": str(JobStatus.RUNNING),
+                "processed": 0,
+                "total": len(work_items),
+                "succeeded": 0,
+                "failed": 0,
+                "skipped": 0,
+                "current_file": None,
+                "current_stage": "parsing",
+                "docs_per_min": 0.0,
+            }
+            thread = threading.Thread(
+                target=self._execute_work_items,
+                args=(job_id, work_items, 0, time.monotonic()),
+                name=f"lkde-excluded-{job_id[:8]}",
+                daemon=True,
+            )
+            self._worker = thread
+            thread.start()
+
+        self._emit_state(job_id, str(JobStatus.RUNNING), f"Re-indexing {len(work_items)} excluded file(s).")
+        return {"job_id": job_id, "status": str(JobStatus.RUNNING), "queued": len(work_items)}
+
     def rebuild_vector_index(self) -> dict[str, Any]:
         """Re-embed all active SQLite chunks into Qdrant without re-parsing files."""
         if self._embedder is None or self._vectors is None:
@@ -805,18 +884,24 @@ class IndexingOrchestrator:
                     )
                     continue
 
-                # Avoid reprocessing if only mtime changed while content hash is identical!
-                if (
-                    existing.content_hash == file_hash
-                    and existing.status
+                # Avoid reprocessing if only mtime changed while content hash is identical
+                # (also skip unchanged non-retryable CORRUPTED_TEXT_ENCODING PDFs during incremental scans).
+                if existing.content_hash == file_hash and (
+                    existing.status
                     in (str(DocumentStatus.INDEXED), str(DocumentStatus.EMPTY_TEXT))
-                ):
-                    self._documents.touch_seen(
-                        existing.document_id,
-                        file_size=item.file_size,
-                        mtime_ns=item.mtime_ns,
-                        os_file_id=item.os_file_id,
+                    or (
+                        not force_hash
+                        and existing.status == str(DocumentStatus.FAILED)
+                        and existing.error_code == "CORRUPTED_TEXT_ENCODING"
                     )
+                ):
+                    if existing.status != str(DocumentStatus.FAILED):
+                        self._documents.touch_seen(
+                            existing.document_id,
+                            file_size=item.file_size,
+                            mtime_ns=item.mtime_ns,
+                            os_file_id=item.os_file_id,
+                        )
                     skipped += 1
                     continue
 

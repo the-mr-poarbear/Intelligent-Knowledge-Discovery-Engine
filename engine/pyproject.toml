@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lkde-engine"
-version = "0.3.0"
+version = "0.5.0"
 description = "Local Knowledge Discovery Engine — Python backend & AI engine"
 requires-python = ">=3.11"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
     "python-docx>=1.1",
     "charset-normalizer>=3.3",
     "qdrant-client>=1.12",
+    "watchdog>=4.0",
 ]
 
 [project.optional-dependencies]

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from lkde import PROTOCOL_VERSION, __version__
+from lkde.application.change_monitor import ChangeMonitorService
+from lkde.application.consistency import ConsistencyChecker
 from lkde.application.indexing import IndexingOrchestrator
 from lkde.application.search import RetrievalConfig, SearchService
 from lkde.domain.errors import EngineError, ErrorCode
@@ -48,13 +50,24 @@ from lkde.infrastructure.storage.sqlite.repositories import (
     JobRepository,
     SettingsRepository,
 )
+from lkde.infrastructure.watcher.monitor import WatchdogFolderMonitor
 
 logger = logging.getLogger("lkde.engine")
 
 SETTING_PRESET_KEY = "embedding.preset_id"
 SETTING_MODEL_DIR_PREFIX = "embedding.model_dir."
 SETTING_RETRIEVAL_CONFIG_KEY = "retrieval.config"
+SETTING_RELIABILITY_CONFIG_KEY = "reliability.config"
 DEFAULT_RERANKER_DIR_NAME = "bge-reranker-v2-m3-onnx-int8"
+
+
+def _normalize_reliability_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    data = raw or {}
+    return {
+        "watch_enabled": bool(data.get("watch_enabled", True)),
+        "startup_check_enabled": bool(data.get("startup_check_enabled", True)),
+        "debounce_seconds": max(0.3, min(float(data.get("debounce_seconds", 1.0)), 10.0)),
+    }
 
 Notifier = Callable[[str, dict[str, Any]], None]
 
@@ -84,6 +97,10 @@ class EngineService:
         self._embedder: Any = None
         self._indexer: IndexingOrchestrator | None = None
         self._search: SearchService | None = None
+        self._consistency: ConsistencyChecker | None = None
+        self._change_monitor: ChangeMonitorService | None = None
+        self._watcher: WatchdogFolderMonitor | None = None
+        self._reliability_config: dict[str, Any] = _normalize_reliability_config(None)
         self._download_thread: threading.Thread | None = None
         self._supported_extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
 
@@ -126,12 +143,21 @@ class EngineService:
         server.register("documents.reindex", self.documents_reindex)
         server.register("documents.reembed", self.documents_reembed)
         server.register("documents.unindex", self.documents_unindex)
+        server.register("documents.reindex_excluded", self.documents_reindex_excluded)
 
         # Search & retrieval settings (Phase 4)
         server.register("search.query", self.search_query)
         server.register("search.get_facets", self.search_get_facets)
         server.register("settings.get_retrieval_config", self.settings_get_retrieval_config)
         server.register("settings.update_retrieval_config", self.settings_update_retrieval_config)
+
+        # Reliability & monitoring (Phase 5)
+        server.register("watcher.get_pending_changes", self.watcher_get_pending_changes)
+        server.register("watcher.acknowledge_changes", self.watcher_acknowledge_changes)
+        server.register("watcher.run_consistency_check", self.watcher_run_consistency_check)
+        server.register("storage.verify_consistency", self.storage_verify_consistency)
+        server.register("settings.get_reliability_config", self.settings_get_reliability_config)
+        server.register("settings.update_reliability_config", self.settings_update_reliability_config)
 
     def _require_initialized(self) -> EnginePaths:
         if (
@@ -273,9 +299,58 @@ class EngineService:
         self._embedder = embedder
         self._indexer = indexer
         self._search = search
+
+        saved_reliability = settings.get(SETTING_RELIABILITY_CONFIG_KEY)
+        reliability_cfg = _normalize_reliability_config(
+            saved_reliability if isinstance(saved_reliability, dict) else None
+        )
+        consistency = ConsistencyChecker(
+            db=db,
+            folders=folders,
+            documents=documents,
+            events=events,
+            vectors=vectors,
+            notifier=self._notifier,
+        )
+
+        def _cleanup_vectors(doc_id: str) -> None:
+            if self._vectors is not None and self._embedder is not None:
+                self._vectors.delete_document(
+                    collection_name_for_profile(self._embedder.profile_id), doc_id
+                )
+
+        change_monitor = ChangeMonitorService(
+            documents=documents,
+            events=events,
+            notifier=self._notifier,
+            vector_cleanup=_cleanup_vectors,
+        )
+        watcher = WatchdogFolderMonitor(
+            on_batch=change_monitor.handle_batch,
+            debounce_seconds=reliability_cfg["debounce_seconds"],
+        )
+
+        self._consistency = consistency
+        self._change_monitor = change_monitor
+        self._watcher = watcher
+        self._reliability_config = reliability_cfg
         self._supported_extensions = parser_registry.supported_extensions()
         self._initialized = True
         self._state = "ready"
+
+        # Start live monitoring and lightweight offline consistency check in background.
+        self._sync_watcher()
+        if reliability_cfg["startup_check_enabled"]:
+            def _startup_scan() -> None:
+                try:
+                    col = collection_name_for_profile(embedder.profile_id)
+                    consistency.run_startup_check(active_collection=col)
+                except Exception:
+                    logger.exception("Startup consistency check failed")
+
+            threading.Thread(
+                target=_startup_scan, name="lkde-startup-check", daemon=True
+            ).start()
 
         logger.info(
             "Engine initialized",
@@ -307,7 +382,7 @@ class EngineService:
             "pid": get_pid(),
             "python_version": platform.python_version(),
             "platform": sys_platform_label(),
-            "phase": 4,
+            "phase": 5,
             "paths": paths.to_dict(),
             "supported_extensions": list(self._supported_extensions),
             "recovery": recovery,
@@ -315,7 +390,7 @@ class EngineService:
                 "indexing": True,
                 "embeddings": True,
                 "search": True,
-                "watcher": False,
+                "watcher": True,
                 "evaluation": False,
                 "model_library": preset.backend,
             },
@@ -497,21 +572,25 @@ class EngineService:
     def get_overview(self, _params: dict[str, Any]) -> dict[str, Any]:
         paths = self._require_initialized()
         assert self._documents is not None and self._events is not None and self._indexer is not None
+        stats = self._documents.get_aggregate_stats()
+        pending = self._events.list_pending_changes(limit=1)
+        stats["pending_changes"] = pending["total"]
         return {
             "engine_state": self._state,
             "engine_version": __version__,
-            "phase": 3,
+            "phase": 5,
             "pid": get_pid(),
             "uptime_ms": int((time.monotonic() - self._started_at) * 1000),
             "memory_mb": get_process_rss_mb(),
             "paths": paths.to_dict(),
-            "stats": self._documents.get_aggregate_stats(),
+            "stats": stats,
             "storage": self.get_storage_usage({}),
             "model": self.get_model_status({}),
             "model_presets": list_presets(),
             "indexing": self._indexer.get_status(),
             "supported_extensions": list(self._supported_extensions),
             "recent_activity": self._events.list_recent(limit=20),
+            "watcher_running": bool(self._watcher and self._watcher.is_running()),
         }
 
     # --- Folder handlers ---
@@ -548,6 +627,7 @@ class EngineService:
             exclude_globs=params.get("exclude_globs"),
             options=params.get("options"),
         )
+        self._sync_watcher()
         return {"folder": folder.to_dict()}
 
     def folders_update(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -566,6 +646,7 @@ class EngineService:
         )
         if updated is None:
             raise EngineError(ErrorCode.VALIDATION_ERROR, f"Unknown folder_id: {folder_id}")
+        self._sync_watcher()
         return {"folder": updated.to_dict()}
 
     def folders_remove(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -590,6 +671,7 @@ class EngineService:
         self._vectors.delete_folder(
             collection_name_for_profile(self._embedder.profile_id), folder_id
         )
+        self._sync_watcher()
         return {"removed": True, "folder_id": folder_id}
 
     # --- Indexing job handlers ---
@@ -710,6 +792,11 @@ class EngineService:
             raise EngineError(ErrorCode.INVALID_PARAMS, "Field 'document_id' is required.")
         return self._indexer.unindex_document(document_id)
 
+    def documents_reindex_excluded(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._indexer is not None
+        return self._indexer.reindex_excluded()
+
     # --- Search & retrieval handlers (Phase 4) ---
 
     def search_query(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -751,6 +838,125 @@ class EngineService:
         self._settings.set(SETTING_RETRIEVAL_CONFIG_KEY, updated.to_dict())
         return {"config": updated.to_dict()}
 
+    # --- Reliability & monitoring handlers (Phase 5) ---
+
+    def _sync_watcher(self) -> None:
+        if self._watcher is None or self._folders is None:
+            return
+        folder_objs = [
+            f
+            for item in self._folders.list_folders()
+            if (f := self._folders.get_folder(item["folder_id"])) is not None
+        ]
+        self._watcher.sync_folders(
+            folder_objs,
+            enabled=bool(self._reliability_config.get("watch_enabled", True)),
+            debounce_seconds=float(self._reliability_config.get("debounce_seconds", 1.0)),
+        )
+
+    def watcher_get_pending_changes(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._events is not None
+        limit = max(1, min(int(params.get("limit", 50)), 200))
+        data = self._events.list_pending_changes(limit=limit)
+        data["watcher_running"] = bool(self._watcher and self._watcher.is_running())
+        return data
+
+    def watcher_acknowledge_changes(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._events is not None and self._indexer is not None and self._documents is not None
+        update_index = bool(params.get("update_index", False))
+        dismissed_excluded = 0
+        if not update_index:
+            # Persist dismissed newly-created files as USER_EXCLUDED so they stop re-alerting
+            # on refresh and remain manageable in Indexing -> Indexed Files.
+            for evt in self._events.list_unacked_events_by_type("created"):
+                folder_id = evt.get("folder_id")
+                raw_path = evt.get("path")
+                if not folder_id or not isinstance(raw_path, str):
+                    continue
+                p = Path(raw_path)
+                if not p.is_file():
+                    continue
+                resolved = str(p.resolve())
+                path_key = resolved.lower()
+                existing = self._documents.get_by_path_key(path_key)
+                if existing is not None and existing.deleted_at is None:
+                    continue
+                try:
+                    st = p.stat()
+                    from lkde.infrastructure.fs.discovery import compute_sha256
+
+                    file_hash = compute_sha256(p)
+                except OSError:
+                    continue
+                if existing is None:
+                    new_doc = self._documents.create_document(
+                        folder_id=str(folder_id),
+                        path=resolved,
+                        path_key=path_key,
+                        file_size=int(st.st_size),
+                        mtime_ns=int(st.st_mtime_ns),
+                        os_file_id=None,
+                        content_hash=file_hash,
+                        status="excluded",
+                    )
+                    doc_id = new_doc.document_id
+                else:
+                    doc_id = existing.document_id
+                self._documents.mark_status(
+                    doc_id,
+                    "excluded",
+                    error_code="USER_EXCLUDED",
+                    error_message="Dismissed from change notification.",
+                    clear_chunks=True,
+                )
+                dismissed_excluded += 1
+
+        ack_count = self._events.acknowledge_pending_changes()
+        started_job = None
+        if update_index:
+            started_job = self._indexer.start(job_type="incremental")
+        return {
+            "acknowledged": ack_count,
+            "dismissed_excluded": dismissed_excluded,
+            "job": started_job,
+        }
+
+    def watcher_run_consistency_check(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._consistency is not None and self._embedder is not None
+        col = collection_name_for_profile(self._embedder.profile_id)
+        return self._consistency.run_startup_check(active_collection=col)
+
+    def storage_verify_consistency(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._consistency is not None and self._embedder is not None
+        col = collection_name_for_profile(self._embedder.profile_id)
+        return self._consistency.verify_storage(
+            collection=col, repair=bool(params.get("repair", False))
+        )
+
+    def settings_get_reliability_config(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        return {
+            "config": dict(self._reliability_config),
+            "watcher_running": bool(self._watcher and self._watcher.is_running()),
+        }
+
+    def settings_update_reliability_config(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_initialized()
+        assert self._settings is not None
+        merged = {**self._reliability_config, **params}
+        updated = _normalize_reliability_config(merged)
+        self._reliability_config = updated
+        self._settings.set(SETTING_RELIABILITY_CONFIG_KEY, updated)
+        self._sync_watcher()
+        return {
+            "config": dict(updated),
+            "watcher_running": bool(self._watcher and self._watcher.is_running()),
+        }
+
     def shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
         self._state = "stopping"
         logger.info("Engine shutdown requested")
@@ -763,6 +969,11 @@ class EngineService:
         return {"ok": True}
 
     def _close_resources(self) -> None:
+        if self._watcher is not None:
+            self._watcher.stop()
+            self._watcher = None
+        self._change_monitor = None
+        self._consistency = None
         if self._indexer is not None:
             self._indexer.shutdown()
             self._indexer = None

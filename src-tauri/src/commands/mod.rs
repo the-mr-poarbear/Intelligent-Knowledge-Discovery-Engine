@@ -346,6 +346,15 @@ pub async fn documents_unindex(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn documents_reindex_excluded(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("documents.reindex_excluded", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // --- Phase 3: Model Management & Vector Storage ---
 
 #[tauri::command]
@@ -481,4 +490,75 @@ pub fn os_open_document(
 #[tauri::command]
 pub fn os_reveal_path(app: AppHandle, path: String) -> Result<(), String> {
     crate::os::opener::reveal_path(&app, &path)
+}
+
+// --- Phase 5: Reliability, Watcher & Consistency ---
+
+#[tauri::command]
+pub async fn watcher_get_pending_changes(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("watcher.get_pending_changes", json!({ "limit": limit.unwrap_or(50) }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn watcher_acknowledge_changes(
+    state: State<'_, AppState>,
+    update_index: Option<bool>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call(
+            "watcher.acknowledge_changes",
+            json!({ "update_index": update_index.unwrap_or(false) }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn watcher_run_consistency_check(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("watcher.run_consistency_check", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn storage_verify_consistency(
+    state: State<'_, AppState>,
+    repair: Option<bool>,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("storage.verify_consistency", json!({ "repair": repair.unwrap_or(false) }))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_get_reliability_config(state: State<'_, AppState>) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.get_reliability_config", json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_update_reliability_config(
+    state: State<'_, AppState>,
+    config: Value,
+) -> Result<Value, String> {
+    state
+        .sidecar
+        .call("settings.update_reliability_config", config)
+        .await
+        .map_err(|e| e.to_string())
 }

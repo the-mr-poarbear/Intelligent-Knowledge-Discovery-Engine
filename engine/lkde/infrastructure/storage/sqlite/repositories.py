@@ -668,6 +668,17 @@ class DocumentRepository:
                 "items": [_row_to_document(r).to_dict() for r in rows],
             }
 
+    def list_user_excluded(self) -> list[DocumentRecord]:
+        with self._db.read() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM documents
+                WHERE status = 'excluded' AND error_code = 'USER_EXCLUDED' AND deleted_at IS NULL
+                ORDER BY updated_at DESC
+                """
+            ).fetchall()
+            return [_row_to_document(r) for r in rows]
+
     def get_aggregate_stats(self) -> dict[str, Any]:
         with self._db.read() as conn:
             row = conn.execute(
@@ -913,6 +924,90 @@ class EventRepository:
                     now,
                 ),
             )
+
+    def has_unacked_dedup_key(self, dedup_key: str) -> bool:
+        with self._db.read() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM document_events
+                WHERE dedup_key = ? AND is_acknowledged = 0
+                LIMIT 1
+                """,
+                (dedup_key,),
+            ).fetchone()
+            return row is not None
+
+    def has_dedup_key(self, dedup_key: str) -> bool:
+        """Return True if dedup_key was already recorded (pending or dismissed)."""
+        with self._db.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM document_events WHERE dedup_key = ? LIMIT 1",
+                (dedup_key,),
+            ).fetchone()
+            return row is not None
+
+    def list_unacked_events_by_type(self, event_type: str) -> list[dict[str, Any]]:
+        with self._db.read() as conn:
+            rows = conn.execute(
+                """
+                SELECT event_id, document_id, folder_id, path
+                FROM document_events
+                WHERE is_acknowledged = 0 AND event_type = ?
+                ORDER BY event_id DESC
+                """,
+                (event_type,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_pending_changes(self, *, limit: int = 50) -> dict[str, Any]:
+        with self._db.read() as conn:
+            total_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM document_events
+                WHERE is_acknowledged = 0
+                  AND event_type IN ('created', 'modified', 'renamed', 'deleted')
+                """
+            ).fetchone()
+            rows = conn.execute(
+                """
+                SELECT event_id, document_id, folder_id, event_type, path, old_path,
+                       dedup_key, details_json, created_at
+                FROM document_events
+                WHERE is_acknowledged = 0
+                  AND event_type IN ('created', 'modified', 'renamed', 'deleted')
+                ORDER BY event_id DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+            return {
+                "total": int(total_row["cnt"]) if total_row else 0,
+                "items": [
+                    {
+                        "event_id": int(r["event_id"]),
+                        "document_id": r["document_id"],
+                        "folder_id": r["folder_id"],
+                        "event_type": str(r["event_type"]),
+                        "path": str(r["path"]),
+                        "old_path": r["old_path"],
+                        "details": json.loads(r["details_json"]),
+                        "created_at": str(r["created_at"]),
+                    }
+                    for r in rows
+                ],
+            }
+
+    def acknowledge_pending_changes(self) -> int:
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                """
+                UPDATE document_events
+                SET is_acknowledged = 1, is_notified = 1
+                WHERE is_acknowledged = 0
+                  AND event_type IN ('created', 'modified', 'renamed', 'deleted')
+                """
+            )
+            return cur.rowcount
 
     def list_recent(self, *, limit: int = 30, offset: int = 0) -> list[dict[str, Any]]:
         with self._db.read() as conn:

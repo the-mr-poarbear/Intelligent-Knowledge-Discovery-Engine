@@ -43,6 +43,7 @@ pub fn run() {
             commands::documents_reindex,
             commands::documents_reembed,
             commands::documents_unindex,
+            commands::documents_reindex_excluded,
             commands::settings_list_model_presets,
             commands::settings_set_model_preset,
             commands::settings_set_model_dir,
@@ -55,6 +56,12 @@ pub fn run() {
             commands::settings_update_retrieval_config,
             commands::os_open_document,
             commands::os_reveal_path,
+            commands::watcher_get_pending_changes,
+            commands::watcher_acknowledge_changes,
+            commands::watcher_run_consistency_check,
+            commands::storage_verify_consistency,
+            commands::settings_get_reliability_config,
+            commands::settings_update_reliability_config,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

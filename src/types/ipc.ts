@@ -171,6 +171,7 @@ export interface OverviewSnapshot {
   indexing: IndexingProgress;
   supported_extensions: string[];
   recent_activity: ActivityEvent[];
+  watcher_running?: boolean;
 }
 
 export interface PingResult {
@@ -298,4 +299,29 @@ export interface RetrievalConfig {
   keyword_weight: number;
   use_reranker: boolean;
   candidate_multiplier: number;
+}
+
+export interface ReliabilityConfig {
+  watch_enabled: boolean;
+  startup_check_enabled: boolean;
+  debounce_seconds: number;
+}
+
+export interface PendingChangesResponse {
+  total: number;
+  items: ActivityEvent[];
+  watcher_running: boolean;
+}
+
+export interface ConsistencyReport {
+  collection: string;
+  active_documents: number;
+  qdrant_vectors: number;
+  orphan_vectors: number;
+  uncommitted_chunks: number;
+  missing_embeddings: number;
+  healthy: boolean;
+  repaired: boolean;
+  repaired_vectors: number;
+  repaired_chunks: number;
 }

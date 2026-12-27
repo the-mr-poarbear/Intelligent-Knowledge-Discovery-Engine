@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   FolderPlus,
+  Loader2,
   Pause,
   Play,
   RefreshCw,
@@ -62,6 +63,11 @@ export function IndexingView({
   const [docFolderFilter, setDocFolderFilter] = useState("");
   const [chunksDoc, setChunksDoc] = useState<IndexedDocumentItem | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [removingFolderId, setRemovingFolderId] = useState<string | null>(null);
+  const [togglingFolderId, setTogglingFolderId] = useState<string | null>(null);
+  const [startingKey, setStartingKey] = useState<string | null>(null);
+  const [retryingKey, setRetryingKey] = useState<string | null>(null);
+  const [reindexingExcluded, setReindexingExcluded] = useState(false);
 
   const loadDocuments = useCallback(async () => {
     if (!isTauri) return;
@@ -154,41 +160,76 @@ export function IndexingView({
   };
 
   const handleToggleFolderEnabled = async (folder: TrackedFolder) => {
+    setTogglingFolderId(folder.folder_id);
     try {
       await ipc.updateFolder({ folderId: folder.folder_id, isEnabled: !folder.is_enabled });
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingFolderId(null);
     }
   };
 
   const handleRemoveFolder = async (folderId: string) => {
+    setRemovingFolderId(folderId);
+    setError(null);
     try {
       await ipc.removeFolder(folderId);
+      setActionNotice("Folder removed and associated vectors deleted.");
       await loadData();
       onDataChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemovingFolderId(null);
     }
   };
 
   const handleStart = async (jobType: "incremental" | "full_scan", folderId?: string) => {
+    const key = folderId ?? jobType;
+    setStartingKey(key);
     try {
       setError(null);
       await ipc.startIndexing({ jobType, folderId });
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartingKey(null);
     }
   };
 
   const handleRetry = async (documentIds?: string[]) => {
+    const key = documentIds?.length === 1 ? documentIds[0] : "all";
+    setRetryingKey(key);
     try {
       setError(null);
       await ipc.retryFailed(documentIds);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetryingKey(null);
+    }
+  };
+
+  const handleReindexExcluded = async () => {
+    setReindexingExcluded(true);
+    setError(null);
+    try {
+      const res = await ipc.reindexExcluded();
+      setActionNotice(
+        res.queued > 0
+          ? `Re-indexing ${res.queued} excluded file(s)…`
+          : "No manually excluded files to re-index.",
+      );
+      await loadDocuments();
+      onDataChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReindexingExcluded(false);
     }
   };
 
@@ -327,10 +368,25 @@ export function IndexingView({
                   Every tracked file with its extraction status, chunk count, and embedding state.
                 </CardDescription>
               </div>
-              <Button variant="outline" size="sm" disabled={!isTauri} onClick={() => void loadDocuments()}>
-                <RefreshCw className="h-3.5 w-3.5" />
-                Refresh
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!isTauri || isActive || reindexingExcluded}
+                  onClick={() => void handleReindexExcluded()}
+                >
+                  {reindexingExcluded ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                  Re-index excluded
+                </Button>
+                <Button variant="outline" size="sm" disabled={!isTauri} onClick={() => void loadDocuments()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -657,26 +713,40 @@ export function IndexingView({
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={isActive}
+                      disabled={isActive || startingKey === folder.folder_id || removingFolderId === folder.folder_id}
                       onClick={() => void handleStart("incremental", folder.folder_id)}
                     >
+                      {startingKey === folder.folder_id && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
                       Scan
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={togglingFolderId === folder.folder_id || removingFolderId === folder.folder_id}
                       onClick={() => void handleToggleFolderEnabled(folder)}
                     >
-                      {folder.is_enabled ? "Disable" : "Enable"}
+                      {togglingFolderId === folder.folder_id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : folder.is_enabled ? (
+                        "Disable"
+                      ) : (
+                        "Enable"
+                      )}
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={isActive}
+                      disabled={isActive || removingFolderId === folder.folder_id}
                       title="Remove folder"
                       onClick={() => void handleRemoveFolder(folder.folder_id)}
                     >
-                      <Trash2 className="h-4 w-4 text-muted-foreground" />
+                      {removingFolderId === folder.folder_id ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                      ) : (
+                        <Trash2 className="h-4 w-4 text-muted-foreground" />
+                      )}
                     </Button>
                   </div>
                 </div>
@@ -697,10 +767,14 @@ export function IndexingView({
             <Button
               variant="outline"
               size="sm"
-              disabled={!isTauri || failedTotal === 0 || isActive}
+              disabled={!isTauri || failedTotal === 0 || isActive || retryingKey !== null}
               onClick={() => void handleRetry()}
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              {retryingKey === "all" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" />
+              )}
               Retry all
             </Button>
           </div>
@@ -736,10 +810,14 @@ export function IndexingView({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={isActive}
+                    disabled={isActive || retryingKey !== null}
                     onClick={() => void handleRetry([doc.document_id])}
                   >
-                    <RotateCcw className="h-3 w-3" />
+                    {retryingKey === doc.document_id ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-3 w-3" />
+                    )}
                     Retry
                   </Button>
                 </div>

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ActivityEvent,
+  ConsistencyReport,
   DocumentPreview,
   EngineEventPayload,
   FailedDocument,
@@ -12,7 +13,9 @@ import type {
   ModelPreset,
   ModelStatus,
   OverviewSnapshot,
+  PendingChangesResponse,
   PingResult,
+  ReliabilityConfig,
   RetrievalConfig,
   SearchFacets,
   SearchFilters,
@@ -98,6 +101,8 @@ export const ipc = {
     }),
   unindexDocument: (documentId: string) =>
     invoke<{ unindexed: boolean; document_id: string }>("documents_unindex", { documentId }),
+  reindexExcluded: () =>
+    invoke<{ job_id: string | null; status: string; queued: number }>("documents_reindex_excluded"),
 
   // Phase 3: Model Management & Vector Storage
   listModelPresets: () =>
@@ -134,6 +139,35 @@ export const ipc = {
   openDocument: (path: string, location?: SourceLocation) =>
     invoke<void>("os_open_document", { path, location }),
   revealPath: (path: string) => invoke<void>("os_reveal_path", { path }),
+
+  // Phase 5: Reliability, Watcher & Consistency
+  getPendingChanges: (limit = 50) =>
+    invoke<PendingChangesResponse>("watcher_get_pending_changes", { limit }),
+  acknowledgeChanges: (updateIndex = false) =>
+    invoke<{ acknowledged: number; job: { job_id: string; status: string } | null }>(
+      "watcher_acknowledge_changes",
+      { updateIndex },
+    ),
+  runConsistencyCheck: () =>
+    invoke<{
+      created: number;
+      modified: number;
+      renamed: number;
+      deleted: number;
+      unchanged: number;
+      pending_total: number;
+    }>("watcher_run_consistency_check"),
+  verifyStorageConsistency: (repair = false) =>
+    invoke<ConsistencyReport>("storage_verify_consistency", { repair }),
+  getReliabilityConfig: () =>
+    invoke<{ config: ReliabilityConfig; watcher_running: boolean }>(
+      "settings_get_reliability_config",
+    ),
+  updateReliabilityConfig: (config: Partial<ReliabilityConfig>) =>
+    invoke<{ config: ReliabilityConfig; watcher_running: boolean }>(
+      "settings_update_reliability_config",
+      { config },
+    ),
 
   onEngineEvent: (handler: (event: EngineEventPayload) => void): Promise<UnlistenFn> =>
     listen<EngineEventPayload>(ENGINE_EVENT_NAME, (evt) => handler(evt.payload)),

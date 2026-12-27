@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Database, Download, FlaskConical, FolderOpen, RotateCcw, Square } from "lucide-react";
+import { Database, Download, FlaskConical, FolderOpen, Loader2, RotateCcw, ShieldCheck, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ipc } from "@/lib/ipc";
 import { formatBytes } from "@/lib/utils";
-import type { ModelLoadProgress, OverviewSnapshot, RetrievalConfig, SearchMode } from "@/types/ipc";
+import type {
+  ConsistencyReport,
+  ModelLoadProgress,
+  OverviewSnapshot,
+  ReliabilityConfig,
+  RetrievalConfig,
+  SearchMode,
+} from "@/types/ipc";
 
 interface SettingsViewProps {
   overview: OverviewSnapshot | null;
@@ -36,13 +43,81 @@ export function SettingsView({
     candidate_multiplier: 3,
   });
 
+  const [rebuilding, setRebuilding] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [consistencyReport, setConsistencyReport] = useState<ConsistencyReport | null>(null);
+  const [reliabilityCfg, setReliabilityCfg] = useState<ReliabilityConfig>({
+    watch_enabled: true,
+    startup_check_enabled: true,
+    debounce_seconds: 1.0,
+  });
+  const [watcherRunning, setWatcherRunning] = useState(false);
+  const [checkingOffline, setCheckingOffline] = useState(false);
+
   useEffect(() => {
     if (!isTauri) return;
     void ipc
       .getRetrievalConfig()
       .then((res) => setRetrievalCfg(res.config))
       .catch(() => {});
+    void ipc
+      .getReliabilityConfig()
+      .then((res) => {
+        setReliabilityCfg(res.config);
+        setWatcherRunning(res.watcher_running);
+      })
+      .catch(() => {});
   }, [isTauri]);
+
+  const handleSaveReliability = async () => {
+    if (!isTauri) return;
+    try {
+      setError(null);
+      const res = await ipc.updateReliabilityConfig(reliabilityCfg);
+      setReliabilityCfg(res.config);
+      setWatcherRunning(res.watcher_running);
+      setNotice("Monitoring & reliability settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRunStartupCheck = async () => {
+    if (!isTauri) return;
+    setCheckingOffline(true);
+    setError(null);
+    try {
+      const res = await ipc.runConsistencyCheck();
+      setNotice(
+        `Consistency check complete: ${res.created} new, ${res.modified} modified, ${res.renamed} renamed, ${res.deleted} deleted, ${res.unchanged} unchanged.`,
+      );
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingOffline(false);
+    }
+  };
+
+  const handleVerifyStorage = async (repair: boolean) => {
+    if (!isTauri) return;
+    setVerifying(true);
+    setError(null);
+    try {
+      const report = await ipc.verifyStorageConsistency(repair);
+      setConsistencyReport(report);
+      if (repair) {
+        setNotice(
+          `Repaired ${report.repaired_vectors} orphan vector(s) and ${report.repaired_chunks} uncommitted chunk(s).`,
+        );
+        onRefresh();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const handleSaveRetrieval = async () => {
     if (!isTauri) return;
@@ -148,6 +223,7 @@ export function SettingsView({
 
   const handleRebuildVectors = async () => {
     if (!isTauri) return;
+    setRebuilding(true);
     try {
       setError(null);
       setNotice(null);
@@ -156,6 +232,8 @@ export function SettingsView({
       onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRebuilding(false);
     }
   };
 
@@ -359,18 +437,132 @@ export function SettingsView({
               />
             </div>
 
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!isTauri || !modelCached || busy}
-              onClick={() => void handleRebuildVectors()}
-            >
-              <Database className="h-3.5 w-3.5" />
-              Rebuild Vector Index
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!isTauri || !modelCached || busy || rebuilding}
+                onClick={() => void handleRebuildVectors()}
+              >
+                {rebuilding ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Database className="h-3.5 w-3.5" />
+                )}
+                {rebuilding ? "Starting…" : "Rebuild Vector Index"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!isTauri || verifying}
+                onClick={() => void handleVerifyStorage(false)}
+              >
+                {verifying ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
+                Verify index
+              </Button>
+              {consistencyReport && !consistencyReport.healthy && (
+                <Button
+                  size="sm"
+                  disabled={!isTauri || verifying}
+                  onClick={() => void handleVerifyStorage(true)}
+                >
+                  Repair orphans
+                </Button>
+              )}
+            </div>
+
+            {consistencyReport && (
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+                <strong className={consistencyReport.healthy ? "text-success" : "text-warning"}>
+                  {consistencyReport.healthy ? "Index healthy" : "Drift detected"}
+                </strong>{" "}
+                · {consistencyReport.active_documents} active docs ·{" "}
+                {consistencyReport.qdrant_vectors} vectors · {consistencyReport.orphan_vectors}{" "}
+                orphan vectors · {consistencyReport.uncommitted_chunks} uncommitted chunks
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle>File Monitoring &amp; Reliability</CardTitle>
+            <Badge variant={overview?.watcher_running ?? watcherRunning ? "success" : "neutral"}>
+              {(overview?.watcher_running ?? watcherRunning) ? "Watching live" : "Watcher idle"}
+            </Badge>
+          </div>
+          <CardDescription>
+            Live Watchdog monitoring (debounced) catches changes while open; startup consistency
+            check catches offline edits, renames, and deletions on launch.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="flex items-center gap-2 text-foreground">
+              <input
+                type="checkbox"
+                checked={reliabilityCfg.watch_enabled}
+                onChange={(e) =>
+                  setReliabilityCfg((c) => ({ ...c, watch_enabled: e.target.checked }))
+                }
+              />
+              Enable live Watchdog monitoring
+            </label>
+            <label className="flex items-center gap-2 text-foreground">
+              <input
+                type="checkbox"
+                checked={reliabilityCfg.startup_check_enabled}
+                onChange={(e) =>
+                  setReliabilityCfg((c) => ({ ...c, startup_check_enabled: e.target.checked }))
+                }
+              />
+              Check for offline changes on startup
+            </label>
+            <label className="flex items-center gap-2 text-muted-foreground">
+              Debounce (s)
+              <input
+                type="number"
+                min={0.3}
+                max={10}
+                step={0.1}
+                value={reliabilityCfg.debounce_seconds}
+                onChange={(e) =>
+                  setReliabilityCfg((c) => ({
+                    ...c,
+                    debounce_seconds: Number(e.target.value) || 1.0,
+                  }))
+                }
+                className="w-20 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!isTauri}
+              onClick={() => void handleSaveReliability()}
+            >
+              Save monitoring settings
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!isTauri || checkingOffline}
+              onClick={() => void handleRunStartupCheck()}
+            >
+              {checkingOffline && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {checkingOffline ? "Checking…" : "Check folders now"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

@@ -113,6 +113,48 @@ class QdrantLocalVectorStore:
                 return 0
             return int(self._client.count(collection_name=collection, exact=True).count)
 
+    def list_point_doc_versions(self, collection: str, *, batch_size: int = 256) -> list[tuple[str, str, int]]:
+        """Scroll (point_id, document_id, version) tuples for consistency verification."""
+        with self._lock:
+            if not self._collection_exists(collection):
+                return []
+            out: list[tuple[str, str, int]] = []
+            offset: Any = None
+            while True:
+                records, offset = self._client.scroll(
+                    collection_name=collection,
+                    limit=batch_size,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                for rec in records:
+                    payload = dict(rec.payload or {})
+                    out.append(
+                        (
+                            str(rec.id),
+                            str(payload.get("document_id", "")),
+                            int(payload.get("version", -1)),
+                        )
+                    )
+                if offset is None or not records:
+                    break
+            return out
+
+    def delete_point_ids(self, collection: str, point_ids: list[str]) -> None:
+        if not point_ids:
+            return
+        with self._lock:
+            if not self._collection_exists(collection):
+                return
+            for start in range(0, len(point_ids), _UPSERT_BATCH):
+                batch = point_ids[start : start + _UPSERT_BATCH]
+                self._client.delete(
+                    collection_name=collection,
+                    points_selector=batch,
+                    wait=True,
+                )
+
     def drop_collection(self, collection: str) -> None:
         with self._lock:
             if self._collection_exists(collection):
