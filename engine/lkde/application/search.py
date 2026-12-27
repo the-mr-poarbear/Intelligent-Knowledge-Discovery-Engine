@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from lkde.infrastructure.retrieval.bm25 import Bm25KeywordRetriever
@@ -15,6 +16,7 @@ from lkde.infrastructure.retrieval.query_embedder import QueryEmbedder
 from lkde.infrastructure.retrieval.reranker import NoOpReranker
 from lkde.infrastructure.retrieval.rrf import ReciprocalRankFusion
 from lkde.infrastructure.storage.sqlite.connection import SqliteDatabase
+from lkde.infrastructure.text.normalize import normalize_for_index
 from lkde.ports.retrieval import CandidateHit, Reranker, RetrievalFilters, Retriever
 
 logger = logging.getLogger("lkde.search")
@@ -30,6 +32,10 @@ class RetrievalConfig:
     keyword_weight: float = 1.0
     use_reranker: bool = False
     candidate_multiplier: int = 3
+    short_chunk_penalty_enabled: bool = True
+    short_chunk_min_chars: int = 120
+    short_chunk_penalty_floor: float = 0.45
+    short_chunk_penalty_alpha: float = 0.6
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> RetrievalConfig:
@@ -45,10 +51,28 @@ class RetrievalConfig:
             keyword_weight=max(0.0, min(float(raw.get("keyword_weight", 1.0)), 10.0)),
             use_reranker=bool(raw.get("use_reranker", False)),
             candidate_multiplier=max(1, min(int(raw.get("candidate_multiplier", 3)), 10)),
+            short_chunk_penalty_enabled=bool(raw.get("short_chunk_penalty_enabled", True)),
+            short_chunk_min_chars=max(20, min(int(raw.get("short_chunk_min_chars", 120)), 1000)),
+            short_chunk_penalty_floor=max(
+                0.1, min(float(raw.get("short_chunk_penalty_floor", 0.45)), 1.0)
+            ),
+            short_chunk_penalty_alpha=max(
+                0.1, min(float(raw.get("short_chunk_penalty_alpha", 0.6)), 3.0)
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def compute_length_penalty(
+    char_count: int, *, min_chars: int = 120, floor: float = 0.45, alpha: float = 0.6
+) -> float:
+    """Smooth multiplier in [floor, 1.0] that down-weights short chunks without hiding them."""
+    if min_chars <= 0 or char_count >= min_chars:
+        return 1.0
+    ratio = max(1, int(char_count)) / float(min_chars)
+    return max(float(floor), min(1.0, ratio ** float(alpha)))
 
 
 class SearchService:
@@ -187,6 +211,7 @@ class SearchService:
                 "mode": effective_mode,
                 "reranked": False,
                 "results": [],
+                "filename_matches": [],
                 "total_candidates": 0,
                 "latency_ms": latencies,
                 "warnings": [],
@@ -246,27 +271,25 @@ class SearchService:
 
         total_candidates = len({h.chunk_id for hits in ranked_lists.values() for h in hits})
 
-        # 3. Fusion / selection
+        # 3. Fusion / selection (keep full candidate pool if reranking or length penalty runs)
+        keep_pool = effective_rerank or self._config.short_chunk_penalty_enabled
+        pool_limit = candidate_limit if keep_pool else effective_limit
         t0 = time.perf_counter()
         if effective_mode == "hybrid" and len(ranked_lists) > 1:
             fusion = ReciprocalRankFusion(k=effective_k)
             candidates = fusion.fuse(
                 ranked_lists,
                 weights={"dense": eff_dense_w, "keyword": eff_kw_w},
-                limit=candidate_limit if effective_rerank else effective_limit,
+                limit=pool_limit,
             )
         elif effective_mode == "dense":
-            candidates = ranked_lists.get("dense", [])[
-                : candidate_limit if effective_rerank else effective_limit
-            ]
+            candidates = ranked_lists.get("dense", [])[:pool_limit]
         elif effective_mode == "keyword":
-            candidates = ranked_lists.get("keyword", [])[
-                : candidate_limit if effective_rerank else effective_limit
-            ]
+            candidates = ranked_lists.get("keyword", [])[:pool_limit]
         else:
             # Hybrid fallback when only one retriever produced a list (e.g., model missing).
             only_list = next(iter(ranked_lists.values()), [])
-            candidates = only_list[: candidate_limit if effective_rerank else effective_limit]
+            candidates = only_list[:pool_limit]
         latencies["fusion"] = round((time.perf_counter() - t0) * 1000.0, 2)
 
         # 4. Optional second-stage reranking
@@ -282,19 +305,21 @@ class SearchService:
                 except Exception as exc:
                     logger.exception("Reranking failed; falling back to fused ranking")
                     warnings.append(f"Reranker failed ({exc}); using pre-rerank order.")
-                    candidates = candidates[:effective_limit]
                 latencies["rerank"] = round((time.perf_counter() - t0) * 1000.0, 2)
             else:
                 warnings.append(
                     "Reranker enabled, but no local cross-encoder model is cached; using pre-rerank order."
                 )
-                candidates = candidates[:effective_limit]
-        else:
-            candidates = candidates[:effective_limit]
 
-        # 5. Hydrate & format results strictly from active SQLite chunks
+        # 4b. Smooth short-chunk length penalty (skipped when a cross-encoder reranked results)
+        if self._config.short_chunk_penalty_enabled and not reranked and candidates:
+            candidates = self._apply_short_chunk_penalty(candidates)
+        candidates = candidates[:effective_limit]
+
+        # 5. Hydrate & format results strictly from active SQLite chunks + filename matches strip
         t0 = time.perf_counter()
         formatted = self._formatter.format_results(cleaned_query, candidates)
+        filename_matches = self._find_filename_matches(cleaned_query, effective_filters, limit=5)
         latencies["format"] = round((time.perf_counter() - t0) * 1000.0, 2)
         latencies["total"] = round((time.perf_counter() - total_start) * 1000.0, 2)
 
@@ -304,7 +329,141 @@ class SearchService:
             "mode": effective_mode,
             "reranked": reranked,
             "results": formatted,
+            "filename_matches": filename_matches,
             "total_candidates": total_candidates,
             "latency_ms": latencies,
             "warnings": warnings,
         }
+
+    def _apply_short_chunk_penalty(self, candidates: list[CandidateHit]) -> list[CandidateHit]:
+        lengths = self._formatter.fetch_chunk_lengths([c.chunk_id for c in candidates])
+        min_chars = self._config.short_chunk_min_chars
+        floor = self._config.short_chunk_penalty_floor
+        alpha = self._config.short_chunk_penalty_alpha
+
+        adjusted: list[tuple[float, int, CandidateHit]] = []
+        for idx, hit in enumerate(candidates):
+            char_count = lengths.get(hit.chunk_id)
+            if char_count is not None and char_count < min_chars:
+                factor = compute_length_penalty(
+                    char_count, min_chars=min_chars, floor=floor, alpha=alpha
+                )
+                new_score = hit.score * factor
+                updated_hit = CandidateHit(
+                    chunk_id=hit.chunk_id,
+                    document_id=hit.document_id,
+                    score=new_score,
+                    rank=hit.rank,
+                    retriever=hit.retriever,
+                    breakdown={
+                        **hit.breakdown,
+                        "length_penalty": {
+                            "char_count": char_count,
+                            "factor": round(factor, 3),
+                        },
+                    },
+                )
+            else:
+                new_score = hit.score
+                updated_hit = hit
+            adjusted.append((new_score, idx, updated_hit))
+
+        adjusted.sort(key=lambda item: (-item[0], item[1]))
+        return [
+            CandidateHit(
+                chunk_id=h.chunk_id,
+                document_id=h.document_id,
+                score=h.score,
+                rank=new_rank,
+                retriever=h.retriever,
+                breakdown=h.breakdown,
+            )
+            for new_rank, (_, _, h) in enumerate(adjusted, start=1)
+        ]
+
+    def _find_filename_matches(
+        self, query: str, filters: RetrievalFilters, *, limit: int = 5
+    ) -> list[dict[str, Any]]:
+        """Lightweight OS-style filename/title lookup (includes empty_text scanned PDFs)."""
+        norm_q = normalize_for_index(query).lower()
+        tokens = [t for t in norm_q.split() if len(t) >= 2]
+        if not norm_q:
+            return []
+
+        where = ["deleted_at IS NULL", "status IN ('indexed', 'empty_text', 'failed')"]
+        params: list[Any] = []
+        if filters.folder_ids:
+            placeholders = ",".join("?" for _ in filters.folder_ids)
+            where.append(f"folder_id IN ({placeholders})")
+            params.extend(filters.folder_ids)
+        if filters.file_exts:
+            placeholders = ",".join("?" for _ in filters.file_exts)
+            where.append(f"file_ext IN ({placeholders})")
+            params.extend(filters.file_exts)
+        if filters.modified_after_ts is not None:
+            where.append("(mtime_ns / 1000000000) >= ?")
+            params.append(filters.modified_after_ts)
+        if filters.modified_before_ts is not None:
+            where.append("(mtime_ns / 1000000000) <= ?")
+            params.append(filters.modified_before_ts)
+
+        with self._db.read() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT document_id, folder_id, filename, title, path, file_ext,
+                       status, chunk_count, page_count, mtime_ns
+                FROM documents
+                WHERE {' AND '.join(where)}
+                """,
+                tuple(params),
+            ).fetchall()
+
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for r in rows:
+            fn_norm = normalize_for_index(str(r["filename"])).lower()
+            title_norm = normalize_for_index(str(r["title"] or "")).lower()
+            haystack = f"{fn_norm} {title_norm}"
+
+            score = 0
+            if norm_q in fn_norm:
+                score += 100
+                if fn_norm.startswith(norm_q):
+                    score += 20
+            elif norm_q in title_norm:
+                score += 70
+            elif tokens:
+                hits = sum(1 for t in tokens if t in haystack)
+                if hits == 0:
+                    continue
+                if hits == len(tokens):
+                    score += 50 + hits
+                elif hits >= max(1, (len(tokens) + 1) // 2):
+                    score += hits * 10
+                else:
+                    continue
+            else:
+                continue
+
+            modified_iso = datetime.fromtimestamp(
+                int(r["mtime_ns"]) / 1_000_000_000.0, tz=timezone.utc
+            ).isoformat()
+            scored.append(
+                (
+                    score,
+                    {
+                        "document_id": str(r["document_id"]),
+                        "folder_id": str(r["folder_id"]),
+                        "filename": str(r["filename"]),
+                        "title": r["title"],
+                        "path": str(r["path"]),
+                        "file_ext": str(r["file_ext"]),
+                        "status": str(r["status"]),
+                        "chunk_count": int(r["chunk_count"]),
+                        "page_count": r["page_count"],
+                        "modified_at": modified_iso,
+                    },
+                )
+            )
+
+        scored.sort(key=lambda item: (-item[0], item[1]["filename"].lower()))
+        return [item[1] for item in scored[:limit]]

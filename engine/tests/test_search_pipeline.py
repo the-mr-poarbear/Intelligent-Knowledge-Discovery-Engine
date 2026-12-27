@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 
 from lkde.application.indexing import IndexingOrchestrator
-from lkde.application.search import RetrievalConfig, SearchService
+from lkde.application.search import RetrievalConfig, SearchService, compute_length_penalty
 from lkde.infrastructure.chunking.recursive import RecursiveStructureChunker
 from lkde.infrastructure.parsers.registry import build_default_parser_registry
 from lkde.infrastructure.retrieval.bm25 import Bm25KeywordRetriever, build_safe_fts_query
@@ -237,6 +237,90 @@ def test_hybrid_dense_keyword_filters_rerank_and_stale_vector_guard(tmp_path: Pa
         assert len(facets["folders"]) == 1
         assert facets["folders"][0]["doc_count"] == 3
         assert {e["file_ext"] for e in facets["file_exts"]} == {".md", ".txt"}
+
+        # 6. Filename matches strip finds matching files (even empty_text/scanned PDFs)
+        scanned = docs_dir / "card_melli.txt"
+        scanned.write_text("", encoding="utf-8")
+        indexer.start()
+        indexer.wait_for_idle(timeout=10.0)
+        fm_res = search.search("card melli", mode="keyword")
+        assert any(f["filename"] == "card_melli.txt" for f in fm_res["filename_matches"])
+        assert fm_res["filename_matches"][0]["status"] == "empty_text"
+    finally:
+        indexer.shutdown()
+        vectors.close()
+        db.close()
+
+
+def test_compute_length_penalty_curve() -> None:
+    assert compute_length_penalty(120, min_chars=120, floor=0.45, alpha=0.6) == 1.0
+    assert compute_length_penalty(400, min_chars=120, floor=0.45, alpha=0.6) == 1.0
+    mid = compute_length_penalty(60, min_chars=120, floor=0.45, alpha=0.6)
+    assert 0.6 < mid < 0.7
+    assert compute_length_penalty(5, min_chars=120, floor=0.45, alpha=0.6) == 0.45
+
+
+def test_short_chunk_penalty_demotes_tiny_fragments(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "short_frag.txt").write_text("quantum annealing", encoding="utf-8")
+    (docs_dir / "rich_doc.txt").write_text(
+        "Quantum annealing is an optimization metaheuristic used to solve combinatorial "
+        "problems by finding the global minimum of an objective function over discrete "
+        "candidate states using controlled quantum fluctuations across energy barriers.",
+        encoding="utf-8",
+    )
+
+    db = SqliteDatabase(tmp_path / "db" / "lkde.sqlite")
+    apply_migrations(db)
+    folders = FolderRepository(db)
+    docs = DocumentRepository(db)
+    jobs = JobRepository(db)
+    events = EventRepository(db)
+    vectors = QdrantLocalVectorStore(tmp_path / "qdrant")
+    embedder = ToySemanticEmbedder()
+
+    indexer = IndexingOrchestrator(
+        folders=folders,
+        documents=docs,
+        jobs=jobs,
+        events=events,
+        parser_registry=build_default_parser_registry(),
+        chunker=RecursiveStructureChunker(),
+        notifier=lambda _m, _p: None,
+        embedding_provider=embedder,
+        vector_store=vectors,
+    )
+    search = SearchService(
+        db=db,
+        query_embedder=QueryEmbedder(embedder),
+        dense_retriever=DenseRetriever(vectors, embedder.profile_id),
+        keyword_retriever=Bm25KeywordRetriever(db),
+        formatter=ResultFormatter(db),
+        config=RetrievalConfig(
+            default_mode="keyword",
+            short_chunk_penalty_enabled=True,
+            short_chunk_min_chars=120,
+            short_chunk_penalty_floor=0.45,
+            short_chunk_penalty_alpha=0.6,
+        ),
+    )
+
+    try:
+        folders.add_folder(str(docs_dir))
+        indexer.start()
+        indexer.wait_for_idle(timeout=10.0)
+
+        penalized = search.search("quantum annealing", mode="keyword", limit=5)
+        assert [r["filename"] for r in penalized["results"]] == ["rich_doc.txt", "short_frag.txt"]
+        assert "length_penalty" in penalized["results"][1]["breakdown"]
+        assert penalized["results"][1]["breakdown"]["length_penalty"]["factor"] < 0.6
+
+        # With penalty disabled, the short exact-match chunk jumps back above the longer doc.
+        search.set_config(RetrievalConfig(default_mode="keyword", short_chunk_penalty_enabled=False))
+        raw = search.search("quantum annealing", mode="keyword", limit=5)
+        assert [r["filename"] for r in raw["results"]] == ["short_frag.txt", "rich_doc.txt"]
+        assert "length_penalty" not in raw["results"][0]["breakdown"]
     finally:
         indexer.shutdown()
         vectors.close()

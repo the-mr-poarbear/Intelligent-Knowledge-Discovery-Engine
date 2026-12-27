@@ -238,7 +238,23 @@ export interface SearchResultItem {
   location: SourceLocation;
   metadata: Record<string, unknown>;
   modified_at: string;
-  breakdown: Record<string, { rank?: number; score?: number; rrf?: number; logit?: number }>;
+  breakdown: Record<
+    string,
+    { rank?: number; score?: number; rrf?: number; logit?: number; char_count?: number; factor?: number }
+  >;
+}
+
+export interface FilenameMatchItem {
+  document_id: string;
+  folder_id: string;
+  filename: string;
+  title: string | null;
+  path: string;
+  file_ext: string;
+  status: string;
+  chunk_count: number;
+  page_count: number | null;
+  modified_at: string;
 }
 
 export interface SearchResponse {
@@ -247,6 +263,7 @@ export interface SearchResponse {
   mode: SearchMode;
   reranked: boolean;
   results: SearchResultItem[];
+  filename_matches?: FilenameMatchItem[];
   total_candidates: number;
   latency_ms: {
     embed: number;
@@ -299,6 +316,10 @@ export interface RetrievalConfig {
   keyword_weight: number;
   use_reranker: boolean;
   candidate_multiplier: number;
+  short_chunk_penalty_enabled?: boolean;
+  short_chunk_min_chars?: number;
+  short_chunk_penalty_floor?: number;
+  short_chunk_penalty_alpha?: number;
 }
 
 export interface ReliabilityConfig {

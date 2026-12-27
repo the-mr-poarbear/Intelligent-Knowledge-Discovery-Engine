@@ -79,7 +79,7 @@ class Bm25KeywordRetriever:
         sql = f"""
             SELECT chunks_fts.chunk_id,
                    chunks_fts.document_id,
-                   bm25(chunks_fts, 0.0, 0.0, 2.0, 1.0) AS raw_bm25
+                   bm25(chunks_fts, 0.0, 0.0, 3.0, 1.0) AS raw_bm25
             FROM chunks_fts
             INNER JOIN documents d ON d.document_id = chunks_fts.document_id
             WHERE {' AND '.join(where_clauses)}

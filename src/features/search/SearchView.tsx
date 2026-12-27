@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
   FileText,
@@ -48,6 +48,9 @@ export function SearchView({ isTauri }: SearchViewProps) {
   const [preview, setPreview] = useState<DocumentPreview | null>(null);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const matchedChunkRef = useRef<HTMLDivElement | null>(null);
+  const previewRequestRef = useRef(0);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -68,13 +71,37 @@ export function SearchView({ isTauri }: SearchViewProps) {
     (selectedFolder ? 1 : 0) + selectedExts.length + (dateFrom ? 1 : 0) + (dateTo ? 1 : 0);
 
   const loadPreview = async (hit: SearchResultItem) => {
+    const reqId = ++previewRequestRef.current;
     try {
       const data = await ipc.getDocumentPreview(hit.document_id, hit.chunk_id, 6);
-      setPreview(data);
+      if (reqId === previewRequestRef.current) {
+        setPreview(data);
+      }
     } catch {
-      setPreview(null);
+      if (reqId === previewRequestRef.current) {
+        setPreview(null);
+      }
     }
   };
+
+  useEffect(() => {
+    if (!preview || !selectedHit) return;
+    const container = previewScrollRef.current;
+    const target = matchedChunkRef.current;
+    if (!container || !target) return;
+
+    const frame = requestAnimationFrame(() => {
+      const cRect = container.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      const targetOffsetTop = tRect.top - cRect.top + container.scrollTop;
+      const desiredTop =
+        tRect.height >= container.clientHeight - 24
+          ? Math.max(0, targetOffsetTop - 12)
+          : Math.max(0, targetOffsetTop - (container.clientHeight - tRect.height) / 2);
+      container.scrollTo({ top: desiredTop, behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [preview, selectedHit?.chunk_id]);
 
   const runSearch = useCallback(
     async (overrideMode?: SearchMode) => {
@@ -397,15 +424,53 @@ export function SearchView({ isTauri }: SearchViewProps) {
         </div>
       )}
 
+      {/* Matching files strip (OS-style filename lookup, incl. empty_text PDFs) */}
+      {response?.filename_matches && response.filename_matches.length > 0 && (
+        <div className="rounded-lg border border-border bg-card p-3">
+          <div className="mb-2 text-[11px] font-medium text-muted-foreground">
+            Matching files ({response.filename_matches.length})
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {response.filename_matches.map((file) => (
+              <div
+                key={file.document_id}
+                className="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <button
+                  type="button"
+                  onClick={() => void handleOpenFile(file.path)}
+                  className="max-w-[220px] truncate font-medium text-foreground hover:underline"
+                  dir="auto"
+                  title={file.path}
+                >
+                  {file.filename}
+                </button>
+                <Badge variant={file.status === "empty_text" ? "warning" : "neutral"} className="text-[10px]">
+                  {file.status === "empty_text" ? "no text" : file.file_ext}
+                </Badge>
+                <button
+                  type="button"
+                  onClick={() => void handleReveal(file.path)}
+                  className="text-muted-foreground hover:text-foreground"
+                  title="Reveal in File Explorer"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Results + Preview split pane */}
       {!response ? (
         <div className="rounded-lg border border-dashed border-border px-6 py-12 text-center text-sm text-muted-foreground">
           Enter a query above to search across your indexed PDFs, DOCX files, Markdown, and notes.
         </div>
       ) : response.results.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border px-6 py-12 text-center text-sm text-muted-foreground">
-          No matching chunks found for <strong>&ldquo;{response.query}&rdquo;</strong>. Try
-          broadening filters or switching to Hybrid mode.
+        <div className="rounded-lg border border-dashed border-border px-6 py-8 text-center text-xs text-muted-foreground">
+          No matching text chunks found for <strong>&ldquo;{response.query}&rdquo;</strong>.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -525,7 +590,10 @@ export function SearchView({ isTauri }: SearchViewProps) {
                 )}
               </div>
 
-              <div className="max-h-[60vh] space-y-3 overflow-y-auto p-4 text-xs">
+              <div
+                ref={previewScrollRef}
+                className="max-h-[60vh] space-y-3 overflow-y-auto p-4 text-xs"
+              >
                 {!preview ? (
                   <div className="text-muted-foreground">Loading chunk preview…</div>
                 ) : (
@@ -534,6 +602,7 @@ export function SearchView({ isTauri }: SearchViewProps) {
                     return (
                       <div
                         key={chunk.chunk_id}
+                        ref={isMatch ? matchedChunkRef : null}
                         className={`rounded-md border p-3 leading-relaxed ${
                           isMatch
                             ? "border-primary/50 bg-primary/5 text-foreground"
@@ -590,6 +659,9 @@ function formatBreakdown(breakdown: SearchResultItem["breakdown"]): string {
   if (breakdown.dense?.rank) parts.push(`D#${breakdown.dense.rank}`);
   if (breakdown.keyword?.rank) parts.push(`K#${breakdown.keyword.rank}`);
   if (breakdown.reranker) parts.push("RR");
+  if (typeof breakdown.length_penalty?.factor === "number") {
+    parts.push(`LP×${breakdown.length_penalty.factor.toFixed(2)}`);
+  }
   return parts.join(" · ");
 }
 

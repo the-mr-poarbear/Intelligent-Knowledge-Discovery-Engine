@@ -41,6 +41,10 @@ export function SettingsView({
     keyword_weight: 1.0,
     use_reranker: false,
     candidate_multiplier: 3,
+    short_chunk_penalty_enabled: true,
+    short_chunk_min_chars: 120,
+    short_chunk_penalty_floor: 0.45,
+    short_chunk_penalty_alpha: 0.6,
   });
 
   const [rebuilding, setRebuilding] = useState(false);
@@ -632,6 +636,81 @@ export function SettingsView({
                 className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
               />
             </label>
+          </div>
+          <div className="space-y-3 rounded-md border border-border/70 bg-muted/30 p-3 text-xs">
+            <label className="flex items-center gap-2 font-medium text-foreground">
+              <input
+                type="checkbox"
+                checked={retrievalCfg.short_chunk_penalty_enabled ?? true}
+                onChange={(e) =>
+                  setRetrievalCfg((c) => ({
+                    ...c,
+                    short_chunk_penalty_enabled: e.target.checked,
+                  }))
+                }
+              />
+              Penalize very short chunks (headings / fragments)
+            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="space-y-1">
+                <span className="text-muted-foreground">Min chars (no penalty)</span>
+                <input
+                  type="number"
+                  min={20}
+                  max={1000}
+                  step={10}
+                  disabled={!(retrievalCfg.short_chunk_penalty_enabled ?? true)}
+                  value={retrievalCfg.short_chunk_min_chars ?? 120}
+                  onChange={(e) =>
+                    setRetrievalCfg((c) => ({
+                      ...c,
+                      short_chunk_min_chars: Number(e.target.value) || 120,
+                    }))
+                  }
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground disabled:opacity-50"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted-foreground">Floor multiplier (0.1–1.0)</span>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={1.0}
+                  step={0.05}
+                  disabled={!(retrievalCfg.short_chunk_penalty_enabled ?? true)}
+                  value={retrievalCfg.short_chunk_penalty_floor ?? 0.45}
+                  onChange={(e) =>
+                    setRetrievalCfg((c) => ({
+                      ...c,
+                      short_chunk_penalty_floor: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground disabled:opacity-50"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted-foreground">Strength (alpha)</span>
+                <input
+                  type="number"
+                  min={0.1}
+                  max={3.0}
+                  step={0.1}
+                  disabled={!(retrievalCfg.short_chunk_penalty_enabled ?? true)}
+                  value={retrievalCfg.short_chunk_penalty_alpha ?? 0.6}
+                  onChange={(e) =>
+                    setRetrievalCfg((c) => ({
+                      ...c,
+                      short_chunk_penalty_alpha: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground disabled:opacity-50"
+                />
+              </label>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Applies smoothly without hiding exact short matches; skipped automatically when a
+              cross-encoder reranker is active.
+            </p>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <label className="flex items-center gap-2 text-xs text-foreground">

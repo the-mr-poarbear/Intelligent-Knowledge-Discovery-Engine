@@ -71,6 +71,25 @@ class ResultFormatter:
             ).fetchall()
             return {str(r["chunk_id"]): str(r["text"]) for r in rows}
 
+    def fetch_chunk_lengths(self, chunk_ids: list[str]) -> dict[str, int]:
+        if not chunk_ids:
+            return {}
+        placeholders = ",".join("?" for _ in chunk_ids)
+        with self._db.read() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT c.chunk_id, c.char_count
+                FROM chunks c
+                INNER JOIN documents d ON d.document_id = c.document_id
+                WHERE c.chunk_id IN ({placeholders})
+                  AND c.is_active = 1
+                  AND d.deleted_at IS NULL
+                  AND d.status = 'indexed'
+                """,
+                tuple(chunk_ids),
+            ).fetchall()
+            return {str(r["chunk_id"]): int(r["char_count"]) for r in rows}
+
     def format_results(self, query: str, hits: list[CandidateHit]) -> list[dict[str, Any]]:
         if not hits:
             return []
